@@ -1,6 +1,7 @@
 package com.focus.app.device
 
 import android.content.pm.PackageManager
+import com.focus.app.domain.DiagnosticLog
 import com.focus.app.domain.ShizukuState
 import java.io.IOException
 import java.util.concurrent.Callable
@@ -31,20 +32,32 @@ internal class ShizukuShell {
     fun details(): String = synchronized(recent) { recent.joinToString("\n") }
 
     private fun note(text: String) {
+        DiagnosticLog.log("shizuku", text)
         synchronized(recent) {
             recent.addLast(text.take(240))
             while (recent.size > MAX_NOTES) recent.removeFirst()
         }
     }
 
-    fun state(): ShizukuState = try {
-        when {
-            !Shizuku.pingBinder() || Shizuku.isPreV11() -> ShizukuState.NotRunning
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> ShizukuState.Granted
-            else -> ShizukuState.NeedsPermission
+    /** The last state written to the diagnostic log, so only changes are logged. */
+    @Volatile
+    private var lastLoggedState: ShizukuState? = null
+
+    fun state(): ShizukuState {
+        val current = try {
+            when {
+                !Shizuku.pingBinder() || Shizuku.isPreV11() -> ShizukuState.NotRunning
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> ShizukuState.Granted
+                else -> ShizukuState.NeedsPermission
+            }
+        } catch (_: Exception) {
+            ShizukuState.NotRunning
         }
-    } catch (_: Exception) {
-        ShizukuState.NotRunning
+        if (current != lastLoggedState) {
+            lastLoggedState = current
+            DiagnosticLog.log("shizuku", "state: $current")
+        }
+        return current
     }
 
     /** Shows Shizuku's permission dialog. True if the request was sent. */
@@ -53,6 +66,7 @@ internal class ShizukuShell {
             false
         } else {
             Shizuku.requestPermission(REQUEST_CODE)
+            DiagnosticLog.log("shizuku", "permission dialog requested")
             true
         }
     } catch (_: Exception) {
@@ -95,7 +109,11 @@ internal class ShizukuShell {
             "$verb: ${confirmed.size} of ${valid.size} confirmed" + result.failureNote() +
                 (sample?.let { "; other output: $it" } ?: ""),
         )
-        return invalid + valid.filterNot { it in confirmed }
+        val notConfirmed = invalid + valid.filterNot { it in confirmed }
+        if (notConfirmed.isNotEmpty()) {
+            DiagnosticLog.log("shizuku", "$verb not confirmed (${notConfirmed.size}): ${DiagnosticLog.names(notConfirmed)}")
+        }
+        return notConfirmed
     }
 
     /** Force-stops [packages] for the main user with `am force-stop`. Best effort: nothing is reported back. */
@@ -215,7 +233,22 @@ internal class ShizukuShell {
         return BatchResult(outputs, failures)
     }
 
+    /** [runRaw] with its time, output and failure written to the diagnostic log. */
     private fun run(script: String, args: List<String>, timeoutSeconds: Long): String {
+        val started = System.currentTimeMillis()
+        val label = "cmd [${DiagnosticLog.names(args, 8)}]"
+        try {
+            val text = runRaw(script, args, timeoutSeconds)
+            DiagnosticLog.log("shizuku", "$label ok in ${System.currentTimeMillis() - started} ms, output:\n${text.trim().ifEmpty { "(empty)" }}")
+            return text
+        } catch (e: Exception) {
+            val cause = e.cause?.let { " / cause: ${it.javaClass.simpleName}: ${it.message}" } ?: ""
+            DiagnosticLog.log("shizuku", "$label failed after ${System.currentTimeMillis() - started} ms: ${e.javaClass.simpleName}: ${e.message}$cause")
+            throw e
+        }
+    }
+
+    private fun runRaw(script: String, args: List<String>, timeoutSeconds: Long): String {
         check(state() == ShizukuState.Granted) { "Shizuku is not running or not allowed" }
         val command = arrayOf("sh", "-c", script, "sh") + args.toTypedArray()
         val process = newProcess(command)

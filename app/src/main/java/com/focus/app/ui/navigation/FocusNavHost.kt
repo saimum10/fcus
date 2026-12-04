@@ -34,6 +34,7 @@ import com.focus.app.ui.emergency.EmergencyScreen
 import com.focus.app.ui.guide.PermissionGuideScreen
 import com.focus.app.ui.history.HistoryScreen
 import com.focus.app.ui.home.HomeScreen
+import com.focus.app.ui.log.LogScreen
 import com.focus.app.ui.mode.ModeScreen
 import com.focus.app.ui.onboarding.OnboardingScreen
 import com.focus.app.ui.recovery.AuditScreen
@@ -72,6 +73,7 @@ object FocusRoutes {
     const val RECOVERY = "recovery"
     const val TRUSTED = "trusted"
     const val AUDIT = "audit"
+    const val LOG = "log"
 }
 
 /**
@@ -273,8 +275,13 @@ fun FocusNavHost(
                 onOpenEmergency = { navController.navigate(FocusRoutes.EMERGENCY) },
                 onOpenTrusted = { navController.navigate(FocusRoutes.TRUSTED) },
                 onOpenAudit = { navController.navigate(FocusRoutes.AUDIT) },
+                onOpenLog = { navController.navigate(FocusRoutes.LOG) },
                 onBack = back,
             )
+        }
+
+        composable(FocusRoutes.LOG) {
+            LogScreen(onBack = back)
         }
 
         composable(FocusRoutes.GUIDE) {

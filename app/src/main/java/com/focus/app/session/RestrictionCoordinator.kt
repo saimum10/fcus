@@ -4,6 +4,7 @@ import com.focus.app.domain.Capability
 import com.focus.app.domain.DeploymentLevel
 import com.focus.app.domain.DeviceControl
 import com.focus.app.domain.DeviceManagement
+import com.focus.app.domain.DiagnosticLog
 import com.focus.app.domain.EndReason
 import com.focus.app.domain.EnforcementResult
 import com.focus.app.domain.FocusMode
@@ -98,22 +99,32 @@ class RestrictionCoordinator(
     private suspend fun applyLocked(plan: SessionPlan): EnforcementResult {
         val caps = device.current()
         val support = ModeSupport.capability(plan.mode, caps)
-        if (support is Capability.Unavailable) return EnforcementResult.Failed(support.reason.toEndReason())
+        DiagnosticLog.log("restrictions", "apply: mode=${plan.mode}, level=${caps.level}, shizuku=${caps.shizuku}")
+        if (support is Capability.Unavailable) {
+            DiagnosticLog.log("restrictions", "apply failed: mode unavailable (${support.reason})")
+            return EnforcementResult.Failed(support.reason.toEndReason())
+        }
 
         val discovered: List<DiscoveredApp> = try {
             apps.loadApps()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticLog.log("restrictions", "apply failed: app list could not be read (${e.javaClass.simpleName}: ${e.message})")
             return EnforcementResult.Failed(EndReason.PolicyFailure)
         }
         val wanted = RestrictionPlanner.plan(plan.mode, plan.packages, discovered, caps)
-        if (wanted.isEmpty) return EnforcementResult.Failed(EndReason.PolicyFailure)
+        if (wanted.isEmpty) {
+            DiagnosticLog.log("restrictions", "apply failed: nothing to restrict for this plan")
+            return EnforcementResult.Failed(EndReason.PolicyFailure)
+        }
+        DiagnosticLog.log("restrictions", "plan: suspend ${wanted.suspend.size} apps, silence=${wanted.silence}, lockTask=${wanted.lockTask.size}")
 
         val prior: RestrictionJournalEntry = try {
             journal.load() ?: RestrictionJournalEntry()
         } catch (e: IOException) {
             // Without a readable journal an undo cannot be guaranteed, so nothing is changed.
+            DiagnosticLog.log("restrictions", "apply failed: journal could not be read (${e.message})")
             return EnforcementResult.Failed(EndReason.InternalError)
         }
 
@@ -125,7 +136,10 @@ class RestrictionCoordinator(
             interruption = snapshot,
             uninstallBlocked = prior.uninstallBlocked || wanted.suspend.isNotEmpty(),
         )
-        if (!saveJournal(entry)) return EnforcementResult.Failed(EndReason.InternalError)
+        if (!saveJournal(entry)) {
+            DiagnosticLog.log("restrictions", "apply failed: journal could not be saved")
+            return EnforcementResult.Failed(EndReason.InternalError)
+        }
 
         // Apps from an earlier apply that are not part of this plan any more are freed first.
         val stale = prior.suspended - wanted.suspend
@@ -141,7 +155,18 @@ class RestrictionCoordinator(
             if (wanted.suspend.isEmpty()) emptySet() else safelyOr(emptySet<String>()) { device.suspendedAmong(wanted.suspend - refused) }
         val missing = wanted.suspend - confirmed
         val strict = plan.mode == FocusMode.SelectedApps
+        if (wanted.suspend.isNotEmpty()) {
+            DiagnosticLog.log(
+                "restrictions",
+                "suspend result: wanted=${wanted.suspend.size}, refused=${refused.size}, confirmed=${confirmed.size}, missing=${missing.size}" +
+                    (if (missing.isNotEmpty()) ", missing: ${DiagnosticLog.names(missing)}" else ""),
+            )
+        }
         if (wanted.suspend.isNotEmpty() && (confirmed.isEmpty() || (strict && missing.isNotEmpty()))) {
+            DiagnosticLog.log(
+                "restrictions",
+                "apply failed: " + (if (confirmed.isEmpty()) "the system confirmed no suspension" else "selected-apps mode needs every app confirmed"),
+            )
             releaseLocked()
             return EnforcementResult.Failed(EndReason.PolicyFailure)
         }
@@ -150,6 +175,7 @@ class RestrictionCoordinator(
         if (wanted.silence) {
             silenced = safelyOr(false) { device.silenceExceptCalls() }
             if (!silenced && wanted.silenceIsCore) {
+                DiagnosticLog.log("restrictions", "apply failed: notifications could not be silenced")
                 releaseLocked()
                 return EnforcementResult.Failed(EndReason.PermissionLost)
             }
@@ -172,6 +198,10 @@ class RestrictionCoordinator(
         )
         applied = record
         publish(record)
+        DiagnosticLog.log(
+            "restrictions",
+            "apply ok: suspended=${confirmed.size}, refused=${missing.size}, silenced=$silenced, lockTask=$lockTask, uninstallBlocked=$uninstallBlocked",
+        )
         return EnforcementResult.Applied
     }
 
@@ -245,6 +275,11 @@ class RestrictionCoordinator(
         } catch (e: IOException) {
             clean = false
         }
+        DiagnosticLog.log(
+            "restrictions",
+            "release: freed=${toFree.size}, still suspended=${stillSuspended.size}, lockCleared=$lockCleared, blockCleared=$blockCleared, clean=$clean" +
+                (if (stillSuspended.isNotEmpty()) ", still: ${DiagnosticLog.names(stillSuspended)}" else ""),
+        )
         applied = null
         mutableStatus.value = RestrictionStatus()
         return clean
@@ -277,6 +312,7 @@ class RestrictionCoordinator(
                 return null
             }
             // Device Owner gone (removed by the system or the person): suspensions can no longer be held.
+            DiagnosticLog.log("restrictions", "check: Device Owner gone, suspensions cannot be held")
             return EndReason.PolicyFailure
         }
         if (caps.canSuspendApps && state.plan.mode != FocusMode.SelectedApps) topUp(state, caps)
@@ -286,7 +322,10 @@ class RestrictionCoordinator(
             val missing = state.suspended - still
             if (missing.isNotEmpty()) {
                 val installed = installedPackages() ?: return null
-                if (missing.any { it in installed }) return EndReason.EnforcementLost
+                if (missing.any { it in installed }) {
+                    DiagnosticLog.log("restrictions", "check: apps no longer suspended (${missing.size}): ${DiagnosticLog.names(missing)}")
+                    return EndReason.EnforcementLost
+                }
                 state.suspended = state.suspended - missing // uninstalled by the person: nothing left to restrict
             }
         }
@@ -367,7 +406,8 @@ class RestrictionCoordinator(
     private inline fun safely(block: () -> Unit) {
         try {
             block()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticLog.log("restrictions", "call failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -375,7 +415,8 @@ class RestrictionCoordinator(
         block()
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        DiagnosticLog.log("restrictions", "call failed: ${e.javaClass.simpleName}: ${e.message}")
         fallback
     }
 

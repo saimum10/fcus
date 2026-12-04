@@ -1,6 +1,7 @@
 package com.focus.app.session
 
 import com.focus.app.domain.Capability
+import com.focus.app.domain.DiagnosticLog
 import com.focus.app.domain.DraftProblem
 import com.focus.app.domain.DurationCheck
 import com.focus.app.domain.DurationPolicy
@@ -302,6 +303,7 @@ class SessionEngine(
         val starting = SessionMachine.reduce(mutableState.value, SessionEvent.StartRequested(id, plan, source))
             ?: return StartResult.Rejected(StartCheck.SessionRunning)
         commit(starting)
+        DiagnosticLog.log("session", "start requested: mode=${plan.mode}, apps=${plan.packages.size}, source=$source")
 
         val capability = capabilitySafely(plan.mode)
         if (capability is Capability.Unavailable) return failStartLocked(capability.reason.toEndReason())
@@ -335,6 +337,7 @@ class SessionEngine(
     }
 
     private suspend fun failStartLocked(reason: EndReason): StartResult {
+        DiagnosticLog.log("session", "start failed: $reason")
         releaseSafely()
         restrictionsApplied = false
         val failed = SessionMachine.reduce(mutableState.value, SessionEvent.StartFailed(reason, time.now().wallMillis))
@@ -476,9 +479,11 @@ class SessionEngine(
         enforcer.apply(plan)
     } catch (e: CancellationException) {
         throw e
-    } catch (_: SecurityException) {
+    } catch (e: SecurityException) {
+        DiagnosticLog.log("session", "apply threw ${e.javaClass.simpleName}: ${e.message}")
         EnforcementResult.Failed(EndReason.PermissionLost)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        DiagnosticLog.log("session", "apply threw ${e.javaClass.simpleName}: ${e.message}")
         EnforcementResult.Failed(EndReason.PolicyFailure)
     }
 

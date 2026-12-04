@@ -23,6 +23,7 @@ fun SettingsScreen(
     onOpenEmergency: () -> Unit,
     onOpenTrusted: () -> Unit,
     onOpenAudit: () -> Unit,
+    onOpenLog: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -51,6 +52,9 @@ fun SettingsScreen(
         NavRow(stringResource(R.string.guide_title), stringResource(R.string.settings_guide_sub), onOpenGuide)
         Hairline()
         NavRow(stringResource(R.string.settings_intro), stringResource(R.string.settings_intro_sub), onOpenIntro)
+
+        SectionLabel(stringResource(R.string.settings_diagnostics))
+        NavRow(stringResource(R.string.log_title), stringResource(R.string.settings_log_sub), onOpenLog)
 
         SectionLabel(stringResource(R.string.settings_appearance))
         Paragraphs(stringResource(R.string.settings_appearance_body), secondary = true)

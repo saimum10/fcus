@@ -243,7 +243,7 @@
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_body">fOCUS follows your system light or dark setting.</string>
     <string name="settings_privacy">Privacy</string>
-    <string name="settings_privacy_body">fOCUS works entirely on your device. It has no account, no internet permission and no analytics. Nothing is sent anywhere. The list of apps you select, your session history, the trusted person’s name (and optional phone number), a salted hash of their PIN and the recovery log are stored only on this device.\n\nStatistics are calculated on the device from that history and add nothing to what is stored. To delete everything it stores, clear its storage in Android settings or uninstall it.</string>
+    <string name="settings_privacy_body">fOCUS works entirely on your device. It has no account, no internet permission and no analytics. Nothing is sent anywhere. The list of apps you select, your session history, the trusted person’s name (and optional phone number), a salted hash of their PIN and the recovery log are stored only on this device.\n\nStatistics are calculated on the device from that history and add nothing to what is stored. To delete everything it stores, clear its storage in Android settings or uninstall it.\n\nThe diagnostic log (Settings, Diagnostic log) lists the package names of apps and the answers of system commands. It stays on this device until you clear it, and is saved to a file only when you choose to.</string>
     <string name="settings_about">About</string>
     <string name="settings_version">Version</string>
     <string name="settings_package">Package</string>
@@ -362,4 +362,15 @@
     <string name="audit_recovery_failed">Wrong PIN during recovery</string>
     <string name="audit_recovery_locked">PIN entry locked after wrong PINs</string>
     <string name="audit_config_pin_failed">Wrong PIN while changing trusted-person settings</string>
+
+    <string name="settings_diagnostics">Diagnostics</string>
+    <string name="settings_log_sub">What fOCUS and Shizuku did, and what the system answered</string>
+    <string name="log_title">Diagnostic log</string>
+    <string name="log_note">Showing the newest %1$d of %2$d lines. Kept only on this device until you clear it. The saved file has the whole log.</string>
+    <string name="log_empty">The log is empty. Try to start a session, then come back.</string>
+    <string name="log_save">Save as .txt file</string>
+    <string name="log_refresh">Refresh</string>
+    <string name="log_clear">Clear log</string>
+    <string name="log_saved">Saved.</string>
+    <string name="log_save_failed">The file could not be saved.</string>
 </resources>
