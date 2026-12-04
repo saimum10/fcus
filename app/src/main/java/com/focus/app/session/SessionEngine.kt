@@ -58,6 +58,13 @@ import kotlinx.coroutines.sync.withLock
  * - Everything runs under one mutex, so the worker, the UI and the in-process timer cannot interleave.
  * - After process death or a restart the stored state is restored, expiry is re-evaluated
  *   with [SessionTiming], and restrictions are re-applied before the session is trusted again.
+ * - **A restart never ends a session by itself.** If the enforcer cannot re-establish the restrictions yet (Shizuku
+ *   not started) it answers [EnforcementResult.Deferred]: the session stays Active with its stored end time, the
+ *   engine retries on every device change, every reconcile and on a back-off timer, and the end of the session
+ *   still comes from the stored end time. A release that could not be completed keeps its recovery information
+ *   and is retried the same way ([RestrictionEnforcer.hasPendingRelease]).
+ * - While a session runs, the stored "last seen" wall time is refreshed about once a minute, so a restart with an
+ *   unsynced clock cannot stretch the remaining time by more than that.
  *
  * [timerScope] is optional: with it the engine also ends a session on time while the
  * process is alive (and listens for enforcement losses); without it only [reconcile] calls do.
@@ -85,13 +92,30 @@ class SessionEngine(
     private var timerJob: Job? = null
     private var lossJob: Job? = null
 
+    /** A running session whose restrictions could not be re-established yet; [pendingAttempts] counts the tries. */
+    private var restorePending = false
+    private var pendingAttempts = 0
+
+    /** Consecutive failed tries to finish a release (Shizuku stopped); 0 when nothing is outstanding. */
+    private var releaseAttempts = 0
+
+    /** True once a release was attempted during the current reconcile, so it is not attempted twice in a row. */
+    private var releaseTriedThisPass = false
+
+    /** Monotonic time of the wake-up last handed to the [waker], so in-process ticks need not replace it again. */
+    private var scheduledWakeElapsed: Long? = null
+
     // ---- Public API ---------------------------------------------------------------------
 
-    override suspend fun reconcile() = mutex.withLock {
+    override suspend fun reconcile() = reconcileInternal(fromTick = false)
+
+    private suspend fun reconcileInternal(fromTick: Boolean) = mutex.withLock {
+        releaseTriedThisPass = false
         ensureRestoredLocked()
         tendRunningSessionLocked()
         startDueScheduleLocked()
-        armWakeLocked()
+        settleReleaseLocked()
+        armWakeLocked(fromTick)
     }
 
     override suspend fun beginConfiguring() = mutex.withLock {
@@ -245,11 +269,19 @@ class SessionEngine(
             return
         }
         if (!restrictionsApplied) {
-            when (val result = applySafely(session.plan)) {
+            when (val result = restoreSafely(session.plan)) {
                 EnforcementResult.Applied -> {
                     restrictionsApplied = true
+                    restorePending = false
+                    pendingAttempts = 0
                     watchLossesLocked()
                     armTimerSafely(SessionTiming.remainingMillis(session, now))
+                }
+                EnforcementResult.Deferred -> {
+                    // Not a loss: the system still holds the blocks and the journal still holds the undo list.
+                    // The session keeps running on its stored end time and the restore is tried again later.
+                    restorePending = true
+                    pendingAttempts++
                 }
                 is EnforcementResult.Failed -> {
                     endLocked(SessionEvent.Lost(result.reason, now.wallMillis, SessionTiming.elapsedMillis(session, now)))
@@ -309,6 +341,7 @@ class SessionEngine(
 
         val result = applySafely(plan)
         if (result is EnforcementResult.Failed) return failStartLocked(result.reason)
+        if (result == EnforcementResult.Deferred) return failStartLocked(EndReason.PolicyFailure) // only restore may defer
 
         val now = time.now()
         val session = RunningSession(
@@ -339,6 +372,9 @@ class SessionEngine(
     private suspend fun failStartLocked(reason: EndReason): StartResult {
         releaseSafely()
         restrictionsApplied = false
+        restorePending = false
+        pendingAttempts = 0
+        releaseAttempts = if (pendingReleaseSafely()) 1 else 0
         val failed = SessionMachine.reduce(mutableState.value, SessionEvent.StartFailed(reason, time.now().wallMillis))
         if (failed != null) {
             commit(failed)
@@ -420,6 +456,10 @@ class SessionEngine(
         val next = SessionMachine.reduce(mutableState.value, event) ?: return false
         releaseSafely()
         restrictionsApplied = false
+        restorePending = false
+        pendingAttempts = 0
+        // If the release could not be completed, the enforcer keeps its recovery information and this engine retries.
+        releaseAttempts = if (pendingReleaseSafely()) 1 else 0
         // Never cancel the coroutine that is running this very call (the loss listener).
         if (lossJob !== currentCoroutineContext()[Job]) {
             lossJob?.cancel()
@@ -484,6 +524,42 @@ class SessionEngine(
         EnforcementResult.Failed(EndReason.PolicyFailure)
     }
 
+    /** Like [applySafely], for a session that was already running. A [EnforcementResult.Deferred] answer is allowed here. */
+    private suspend fun restoreSafely(plan: SessionPlan): EnforcementResult = try {
+        enforcer.restore(plan)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: SecurityException) {
+        EnforcementResult.Failed(EndReason.PermissionLost)
+    } catch (_: Exception) {
+        EnforcementResult.Failed(EndReason.PolicyFailure)
+    }
+
+    /** When the enforcer cannot say, assume something is still outstanding: nothing may be forgotten. */
+    private suspend fun pendingReleaseSafely(): Boolean = try {
+        enforcer.hasPendingRelease()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        true
+    }
+
+    /**
+     * Idle or finished, but an earlier release could not be completed: try again now. Called by every reconcile, so
+     * a device change (Shizuku back), the worker, the timer and the next app start all finish the cleanup.
+     */
+    private suspend fun settleReleaseLocked() {
+        if (runningSession(mutableState.value) != null) return
+        if (mutableState.value is SessionState.Starting) return
+        if (releaseTriedThisPass) return // a session just ended in this very pass: its release was just tried
+        if (!pendingReleaseSafely()) {
+            releaseAttempts = 0
+            return
+        }
+        releaseSafely()
+        releaseAttempts = if (pendingReleaseSafely()) releaseAttempts + 1 else 0
+    }
+
     /** Best effort: the session runs without the shell timer too. */
     private suspend fun armTimerSafely(remainingMillis: Long) {
         try {
@@ -496,6 +572,7 @@ class SessionEngine(
 
     /** Best effort. A real enforcer must retry removal on its own (Phase 5), because a failure here cannot be reported further. */
     private suspend fun releaseSafely() {
+        releaseTriedThisPass = true
         try {
             enforcer.release()
         } catch (e: CancellationException) {
@@ -509,29 +586,58 @@ class SessionEngine(
     private fun watchLossesLocked() {
         val scope = timerScope ?: return
         if (lossJob?.isActive == true) return
-        lossJob = scope.launch { enforcer.losses.collect { reason -> onEnforcementLost(reason) } }
+        lossJob = scope.launch {
+            // A failing check must never end this coroutine (it lives in the application scope, so an uncaught
+            // error would end the process too): watch again after a pause.
+            while (true) {
+                try {
+                    enforcer.losses.collect { reason -> onEnforcementLost(reason) }
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(RETRY_BASE_MILLIS)
+                }
+            }
+        }
     }
 
     /**
      * Arms one system wake-up (survives process death) and, if a scope was given, one
      * in-process timer (precise while the process lives) for the next moment that matters:
-     * the end of the running session, or the next scheduled window.
+     * the end of the running session, the next scheduled window, or a retry of something that is still pending
+     * (a restore waiting for Shizuku, a release that could not be completed).
+     *
+     * While a session runs, the in-process timer also ticks at least once a minute: each tick refreshes the stored
+     * "last seen" time ([SessionTiming.needsRebase]) and retries a pending restore. [fromTick] keeps those ticks from
+     * replacing the system wake-up again when its target has not moved.
      */
-    private suspend fun armWakeLocked() {
+    private suspend fun armWakeLocked(fromTick: Boolean = false) {
         val now = time.now()
         val running = runningSession(mutableState.value)
+        val retry = retryDelayMillis()
         val delayMillis: Long? = if (running != null) {
-            SessionTiming.remainingMillis(running, now)
+            val remaining = SessionTiming.remainingMillis(running, now)
+            if (retry != null) minOf(remaining, retry) else remaining
         } else if (mutableState.value.allowsNewSession) {
-            nextScheduleStart(now)?.let { it - now.wallMillis }
+            val schedule = nextScheduleStart(now)?.let { it - now.wallMillis }
+            listOfNotNull(schedule, retry).minOrNull()
         } else {
             null
         }
 
         if (delayMillis == null) {
             waker.cancelReconcile()
+            scheduledWakeElapsed = null
         } else {
-            waker.scheduleReconcile(maxOf(delayMillis, MIN_WAKE_MILLIS))
+            val wanted = maxOf(delayMillis, MIN_WAKE_MILLIS)
+            val target = now.elapsedMillis + wanted
+            val previous = scheduledWakeElapsed
+            val unchanged = fromTick && previous != null && kotlin.math.abs(target - previous) < WAKE_TOLERANCE_MILLIS
+            if (!unchanged) {
+                waker.scheduleReconcile(wanted)
+                scheduledWakeElapsed = target
+            }
         }
 
         if (timerJob !== currentCoroutineContext()[Job]) {
@@ -540,11 +646,34 @@ class SessionEngine(
         }
         val scope = timerScope
         if (scope != null && delayMillis != null) {
+            val wait = if (running != null) minOf(delayMillis, SessionTiming.CHECKPOINT_MS) else delayMillis
             timerJob = scope.launch {
-                delay(maxOf(delayMillis, MIN_WAKE_MILLIS))
-                reconcile()
+                var pause = maxOf(wait, MIN_WAKE_MILLIS)
+                while (true) {
+                    delay(pause)
+                    try {
+                        reconcileInternal(fromTick = true) // arms the next timer itself
+                        return@launch
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Never let one failed tick end the timer chain (an uncaught error would end the process).
+                        pause = RETRY_BASE_MILLIS
+                    }
+                }
             }
         }
+    }
+
+    /** Back-off for pending work: 30 s, 60 s, 2 min, 4 min, then every 5 min. Null when nothing is pending. */
+    private fun retryDelayMillis(): Long? {
+        val attempts = when {
+            restorePending -> pendingAttempts
+            releaseAttempts > 0 -> releaseAttempts
+            else -> return null
+        }.coerceAtLeast(1)
+        val factor = 1L shl (attempts - 1).coerceAtMost(4)
+        return minOf(RETRY_BASE_MILLIS * factor, RETRY_MAX_MILLIS)
     }
 
     private suspend fun nextScheduleStart(now: TimeSnapshot): Long? {
@@ -575,5 +704,8 @@ class SessionEngine(
     private companion object {
         const val MILLIS_PER_MINUTE = 60_000L
         const val MIN_WAKE_MILLIS = 1_000L
+        const val RETRY_BASE_MILLIS = 30_000L
+        const val RETRY_MAX_MILLIS = 300_000L
+        const val WAKE_TOLERANCE_MILLIS = 5_000L
     }
 }

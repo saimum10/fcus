@@ -83,8 +83,9 @@ fun ActiveSessionScreen(
                 InfoRow(stringResource(R.string.active_shell_timer), stringResource(R.string.active_shell_timer_on))
             }
             if (status.shellTimerFailed) NoteText(stringResource(R.string.active_shell_timer_failed_note))
-            if (status.shizukuStopped) NoteText(stringResource(R.string.active_shizuku_stopped_note))
-            if (status.suspendedCount > 0 && !status.uninstallBlocked) {
+            if (status.recoveryPending) NoteText(stringResource(R.string.active_recovery_pending_note))
+            if (status.shizukuStopped && !status.recoveryPending) NoteText(stringResource(R.string.active_shizuku_stopped_note))
+            if (!status.recoveryPending && status.suspendedCount > 0 && !status.uninstallBlocked) {
                 NoteText(stringResource(R.string.active_uninstall_note))
             }
             if (status.notRestrictedCount > 0) {

@@ -274,6 +274,176 @@ class SessionEngineTest {
 
     // ---- Process death and restart ----------------------------------------------------
 
+    // ---- Restart recovery: Shizuku not started yet, protection, release that cannot finish ----
+
+    @Test
+    fun afterARestart_ifTheEnforcerDefers_theSessionStaysActive_andNothingIsReleasedOrRecorded() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 20))
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        val engine = r.engine()
+
+        engine.reconcile()
+
+        val active = engine.state.value as SessionState.Active
+        assertEquals(40 * minute, engine.remainingMillis(active.session))
+        assertEquals(0, r.enforcer.releaseCount)
+        assertTrue(r.history.entries.isEmpty())
+        assertTrue(r.enforcer.armedTimers.isEmpty()) // nothing to arm before the restrictions are back
+        assertEquals(30_000L, r.waker.lastDelayMillis) // retry soon, the end stays in the stored end time
+    }
+
+    @Test
+    fun aDeferredRestore_isRetried_andCompletesWhenTheDeviceCanEnforceAgain() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 20))
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        val engine = r.engine()
+        engine.reconcile()
+        assertEquals(1, r.enforcer.restored.size)
+
+        r.time.advance(5 * minute)
+        r.enforcer.restoreResult = EnforcementResult.Applied // Shizuku was started
+        engine.reconcile()
+
+        assertEquals(2, r.enforcer.restored.size)
+        assertTrue(engine.state.value is SessionState.Active)
+        assertEquals(listOf(35 * minute), r.enforcer.armedTimers) // timer re-armed with the time that is really left
+        assertEquals(35 * minute, r.waker.lastDelayMillis) // no more retries: back to the end of the session
+
+        engine.reconcile()
+        assertEquals(2, r.enforcer.restored.size) // restored once per process, as before
+    }
+
+    @Test
+    fun retriesBackOff_30s_60s_120s_andStopAtFiveMinutes() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 1, durationMinutes = 600))
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        val engine = r.engine()
+        val delays = mutableListOf<Long?>()
+        repeat(7) {
+            engine.reconcile()
+            delays += r.waker.lastDelayMillis
+        }
+        assertEquals(listOf(30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L, 300_000L), delays)
+    }
+
+    @Test
+    fun aDeferredSession_stillEndsOnItsStoredEndTime_andTriesToRelease() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 50))
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        val engine = r.engine()
+        engine.reconcile()
+        assertTrue(engine.state.value is SessionState.Active)
+
+        r.time.advance(11 * minute)
+        engine.reconcile()
+
+        assertTrue(engine.state.value is SessionState.Completed)
+        assertEquals(1, r.enforcer.releaseCount)
+        assertEquals(1, r.history.entries.size)
+    }
+
+    @Test
+    fun aDeferredSession_keepsItsTimeAnchorsFresh_acrossTheRestart() = runBlocking<Unit> {
+        val r = rig()
+        val stored = r.runningSince(agoMinutes = 0)
+        r.store.stored = SessionState.Active(stored)
+        r.time.wall = stored.startedAtWallMillis + 20 * minute
+        r.time.elapsed = 3_000L
+        r.time.boot = 2
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        val engine = r.engine()
+
+        engine.reconcile()
+
+        val saved = r.store.stored as SessionState.Active
+        assertEquals(2, saved.session.bootCount) // re-anchored and saved even though nothing is enforced yet
+        assertEquals(40 * minute, engine.remainingMillis(saved.session))
+    }
+
+    @Test
+    fun aRecoveryThatIsPending_survivesAnotherProcessDeath() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 20))
+        r.enforcer.restoreResult = EnforcementResult.Deferred
+        r.engine().reconcile()
+
+        val second = r.engine() // a new process: only the stored state is left
+        second.reconcile()
+
+        assertTrue(second.state.value is SessionState.Active)
+        assertEquals(2, r.enforcer.restored.size)
+        assertEquals(0, r.enforcer.releaseCount)
+    }
+
+    @Test
+    fun aGenuineFailureToRestore_stillEndsTheSession() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 10))
+        r.enforcer.restoreResult = EnforcementResult.Failed(EndReason.PermissionLost)
+        val engine = r.engine()
+        engine.reconcile()
+        assertTrue(engine.state.value is SessionState.Interrupted)
+    }
+
+    @Test
+    fun aStartIsNeverAcceptedOnADeferredAnswer() = runBlocking<Unit> {
+        val r = rig()
+        r.enforcer.applyResult = EnforcementResult.Deferred
+        val engine = r.engine()
+        engine.reconcile()
+        val result = engine.start(full())
+        assertTrue(result is StartResult.Failed)
+        assertTrue(engine.state.value is SessionState.Failed)
+        assertEquals(1, r.enforcer.releaseCount)
+    }
+
+    @Test
+    fun aReleaseThatCouldNotFinish_isRetriedByLaterReconciles_untilItIsClean() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 59))
+        val engine = r.engine()
+        engine.reconcile()
+        r.enforcer.releaseBlocked = true // Shizuku stops before the end
+        r.time.advance(2 * minute)
+
+        engine.reconcile() // the session ends, the release cannot be completed
+
+        assertTrue(engine.state.value is SessionState.Completed)
+        assertEquals(1, r.enforcer.releaseCount)
+        assertEquals(30_000L, r.waker.lastDelayMillis) // a retry is scheduled, nothing is forgotten
+
+        engine.reconcile()
+        assertEquals(2, r.enforcer.releaseCount)
+        assertEquals(60_000L, r.waker.lastDelayMillis) // backing off
+
+        r.enforcer.releaseBlocked = false // Shizuku is back
+        engine.reconcile()
+        assertEquals(3, r.enforcer.releaseCount)
+        engine.reconcile()
+        assertEquals(3, r.enforcer.releaseCount) // clean: nothing more is attempted
+        assertTrue(r.waker.cancelled || r.waker.lastDelayMillis == null)
+    }
+
+    @Test
+    fun aPendingReleaseAlsoCompletesAfterTheResultWasAcknowledged() = runBlocking<Unit> {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 70, durationMinutes = 60))
+        r.enforcer.releaseBlocked = true
+        val engine = r.engine()
+        engine.reconcile()
+        engine.acknowledge()
+        assertTrue(engine.state.value is SessionState.Idle)
+
+        r.enforcer.releaseBlocked = false
+        engine.reconcile()
+
+        assertEquals(2, r.enforcer.releaseCount)
+    }
+
     @Test
     fun afterProcessDeath_theStoredSessionIsRestored_andRestrictionsReapplied() = runBlocking {
         val r = rig()

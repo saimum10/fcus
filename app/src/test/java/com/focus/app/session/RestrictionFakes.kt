@@ -65,6 +65,9 @@ class FakeDevice(var caps: DeviceCapabilities) : DeviceControl {
     val log = mutableListOf<String>()
     var refuseUninstallBlock = false
     var refuseUninstallUnblock = false
+
+    /** Shizuku stopped and no Device Owner: nothing can be changed or read, exactly like `AndroidDeviceControl`. */
+    var unreachable = false
     val changeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
 
     override fun current(): DeviceCapabilities = caps
@@ -75,13 +78,17 @@ class FakeDevice(var caps: DeviceCapabilities) : DeviceControl {
 
     override fun setSuspended(packages: Set<String>, suspended: Boolean): Set<String> {
         log += if (suspended) "suspend" else "unsuspend"
+        if (unreachable) throw IllegalStateException("Shizuku is not running or not allowed")
         if (throwOnSuspend) throw SecurityException("not owner")
         val refused = packages.filterTo(HashSet()) { it in (if (suspended) refuse else refuseUnsuspend) }
         packages.filter { it !in refused }.forEach { if (suspended) this.suspended += it else this.suspended -= it }
         return refused
     }
 
-    override fun suspendedAmong(packages: Set<String>): Set<String> = packages.filterTo(HashSet()) { it in suspended }
+    override fun suspendedAmong(packages: Set<String>): Set<String> {
+        check(!unreachable) { "Suspension state cannot be read without Device Owner or Shizuku" }
+        return packages.filterTo(HashSet()) { it in suspended }
+    }
 
     override fun setLockTaskAllowlist(packages: Set<String>?): Boolean {
         if (packages != null && lockTaskRefuses) return false
@@ -108,6 +115,7 @@ class FakeDevice(var caps: DeviceCapabilities) : DeviceControl {
     }
 
     override fun setUninstallBlocked(blocked: Boolean): Boolean {
+        if (unreachable) return false
         if (blocked && refuseUninstallBlock) return false
         if (!blocked && refuseUninstallUnblock) return false
         uninstallBlocked = blocked

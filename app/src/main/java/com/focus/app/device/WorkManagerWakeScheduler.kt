@@ -6,6 +6,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import com.focus.app.domain.SessionControllerHolder
 import com.focus.app.domain.WakeScheduler
 import java.util.concurrent.TimeUnit
@@ -31,8 +32,18 @@ class WorkManagerWakeScheduler(context: Context) : WakeScheduler {
         workManager.cancelUniqueWork(WORK_NAME)
     }
 
-    private companion object {
+    internal companion object {
         const val WORK_NAME = "session-reconcile"
+
+        /** Separate from [WORK_NAME]: the boot recovery must never replace (or be replaced by) the end-of-session wake-up. */
+        const val BOOT_WORK_NAME = "session-boot-recovery"
+
+        /** Runs [ReconcileWorker] once, right now, under its own unique name. */
+        fun enqueueRecoveryNow(context: Context) {
+            val request = OneTimeWorkRequestBuilder<ReconcileWorker>().build()
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniqueWork(BOOT_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        }
     }
 }
 
@@ -40,7 +51,14 @@ class WorkManagerWakeScheduler(context: Context) : WakeScheduler {
 class ReconcileWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val holder = applicationContext as? SessionControllerHolder ?: return Result.failure()
-        holder.sessionController.reconcile()
-        return Result.success()
+        return try {
+            holder.sessionController.reconcile()
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed run must not drop the wake-up for good: WorkManager tries again with back-off.
+            Result.retry()
+        }
     }
 }

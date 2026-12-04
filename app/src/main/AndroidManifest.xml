@@ -14,11 +14,17 @@
         Notably there is no INTERNET permission: fOCUS processes and stores
         everything locally.
 
+        Restart recovery adds exactly one permission, RECEIVE_BOOT_COMPLETED (a normal, install-time
+        permission, never prompted; WorkManager merges the same one in). It lets fOCUS resume a running
+        session right after the phone restarts instead of waiting for the person to open the app.
+
         Package visibility (Android 11+): the <queries> below are not permissions. They
         declare which kinds of apps fOCUS may see: apps with a launcher entry, plus the
         intents used to recognise the home, phone, emergency and settings apps so they
         can be protected. QUERY_ALL_PACKAGES is deliberately NOT used.
     -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -65,6 +71,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            Resumes a running session after a restart (and after an app update). Not exported: only the
+            system sends these broadcasts. Works at Device Owner level without Shizuku.
+        -->
+        <receiver
+            android:name=".device.BootRecoveryReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!--
             Lets Android make fOCUS the Device Owner during provisioning. It requests no

@@ -50,8 +50,13 @@ import kotlinx.coroutines.withContext
  * - **Idempotent.** Applying twice, or after a restart, converges on the same state.
  * - **Loss detection.** [losses] re-checks on system events and once a minute.
  * - **Never overwrites the person's own changes** (Do Not Disturb) and never touches protected apps.
- * - **Uninstall protection is off by default** ([blockUninstall] = false): the `no_uninstall_apps` /
- *   `no_control_apps` restrictions are not set. Whatever an earlier version left set is still undone on release.
+ * - **Session protection is on by default** ([blockUninstall] = true): while a session runs, fOCUS and the Shizuku
+ *   app cannot be uninstalled, force-stopped or have their data cleared (see [DeviceControl.setUninstallBlocked]).
+ *   It is re-asserted after every restart, retried by [check] if it could not be confirmed, recorded in the journal,
+ *   and removed only when the system confirmed the removal.
+ * - **Restart recovery.** [restore] re-establishes a running session after a restart. When the device cannot enforce
+ *   yet (Shizuku not started) it answers [EnforcementResult.Deferred] instead of failing: the journal and the blocks
+ *   the system holds stay as they are, and the recovery completes when Shizuku is available again.
  * - **Debug log.** The main steps, counts and timings go to [DebugLog] (shown on the guide screen).
  */
 class RestrictionCoordinator(
@@ -61,7 +66,7 @@ class RestrictionCoordinator(
     private val time: TimeSource,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val checkIntervalMillis: Long = 60_000L,
-    private val blockUninstall: Boolean = false,
+    private val blockUninstall: Boolean = true,
 ) : RestrictionEnforcer, DeviceManagement {
 
     private val mutex = Mutex()
@@ -77,7 +82,7 @@ class RestrictionCoordinator(
         val silenced: Boolean,
         val silenceIsCore: Boolean,
         val lockTask: Boolean,
-        val uninstallBlocked: Boolean,
+        var uninstallBlocked: Boolean,
         /** The suspensions were made through Shizuku (not Device Owner), so losing Shizuku does not end the session. */
         val viaShizuku: Boolean,
         val limitNote: Capability,
@@ -174,7 +179,7 @@ class RestrictionCoordinator(
             suspended = prior.suspended + wanted.suspend,
             lockTaskSet = prior.lockTaskSet || wanted.lockTask.isNotEmpty(),
             interruption = snapshot,
-            uninstallBlocked = prior.uninstallBlocked || (blockUninstall && wanted.suspend.isNotEmpty()),
+            uninstallBlocked = prior.uninstallBlocked || (blockUninstall && caps.canSuspendApps),
         )
         if (!saveJournal(entry)) return EnforcementResult.Failed(EndReason.InternalError)
 
@@ -213,7 +218,7 @@ class RestrictionCoordinator(
         }
         val lockTask = wanted.lockTask.isNotEmpty() && safelyOr(false) { device.setLockTaskAllowlist(wanted.lockTask) }
         // Best effort: if the system refuses, the session still runs and the screen says fOCUS can be uninstalled.
-        val uninstallBlocked = blockUninstall && wanted.suspend.isNotEmpty() && safelyOr(false) { device.setUninstallBlocked(true) }
+        val uninstallBlocked = blockUninstall && caps.canSuspendApps && safelyOr(false) { device.setUninstallBlocked(true) }
 
         val record = Applied(
             plan = plan,
@@ -230,6 +235,47 @@ class RestrictionCoordinator(
         applied = record
         publish(record)
         return EnforcementResult.Applied
+    }
+
+    // ---- restore after a restart --------------------------------------------------------
+
+    /**
+     * Re-establishes a session that was running before a restart or process death. If the device can enforce
+     * (Device Owner, or Shizuku running and allowed) this is the normal idempotent [apply]. If it cannot, and the
+     * journal says restrictions are (or may be) in force, the answer is [EnforcementResult.Deferred]: nothing is
+     * changed and nothing is cleared, because the system still holds the blocks and only fOCUS's ability to check
+     * and end them is missing. An unreadable journal is treated the same way, since nothing can be ruled out.
+     */
+    override suspend fun restore(plan: SessionPlan): EnforcementResult =
+        mutex.withLock {
+            withContext(io) {
+                val caps = device.current()
+                if (!caps.canSuspendApps) {
+                    val held: Boolean = try {
+                        journal.load()?.let { it.suspended.isNotEmpty() || it.uninstallBlocked || it.lockTaskSet } ?: false
+                    } catch (e: IOException) {
+                        true
+                    }
+                    if (held) {
+                        DebugLog.add("restore", "deferred: level=${caps.level} shizuku=${caps.shizuku}; journal kept")
+                        mutableStatus.value = RestrictionStatus(active = true, shizukuStopped = true, recoveryPending = true)
+                        return@withContext EnforcementResult.Deferred
+                    }
+                }
+                val result = applyLocked(plan)
+                DebugLog.add("restore", "result: $result")
+                result
+            }
+        }
+
+    /** True while the journal still holds something to undo and this process is not running a session. */
+    override suspend fun hasPendingRelease(): Boolean = mutex.withLock {
+        if (applied != null) return@withLock false
+        try {
+            journal.load()?.isEmpty == false
+        } catch (e: IOException) {
+            true
+        }
     }
 
     // ---- release ------------------------------------------------------------------------
@@ -353,6 +399,16 @@ class RestrictionCoordinator(
             return EndReason.PolicyFailure
         }
         if (caps.canSuspendApps && state.plan.mode != FocusMode.SelectedApps) topUp(state, caps)
+
+        // Protection that could not be confirmed at the start (or was removed meanwhile) is tried again. The shell
+        // commands behind it are slow, so this only runs while it is not confirmed.
+        if (blockUninstall && caps.canSuspendApps && !state.uninstallBlocked) {
+            val confirmed = safelyOr(false) { device.setUninstallBlocked(true) }
+            if (confirmed) {
+                state.uninstallBlocked = true
+                DebugLog.add("check", "session protection confirmed on retry")
+            }
+        }
 
         if (state.suspended.isNotEmpty()) {
             val still = safelyOr<Set<String>?>(null) { device.suspendedAmong(state.suspended) } ?: return null

@@ -45,7 +45,7 @@ class RestrictionCoordinatorTest {
         val apps = FakeApps(apps)
         val time = FakeTime(wall = 1_000_000L)
 
-        fun coordinator(blockUninstall: Boolean = false) =
+        fun coordinator(blockUninstall: Boolean = true) =
             RestrictionCoordinator(device, journal, apps, time, io = Dispatchers.Unconfined, blockUninstall = blockUninstall)
     }
 
@@ -505,13 +505,178 @@ class RestrictionCoordinatorTest {
     }
 
     @Test
-    fun uninstallProtectionIsOffByDefault_nothingIsBlocked() = runBlocking {
+    fun sessionProtectionIsOnByDefault_atBothDeviceLevels_andInEveryMode() = runBlocking {
+        for (caps in listOf(ownerCaps, shizukuCaps)) {
+            for (mode in listOf(FocusMode.FullFocus, FocusMode.CallOnly)) {
+                val rig = Rig(caps, appList)
+                // The production constructor default, not the rig's helper.
+                val c = RestrictionCoordinator(rig.device, rig.journal, rig.apps, rig.time, io = Dispatchers.Unconfined)
+                assertEquals(EnforcementResult.Applied, c.apply(plan(mode)))
+                assertTrue(rig.device.uninstallBlocked)
+                assertTrue(c.status.value.uninstallBlocked)
+                assertTrue(rig.journal.stored!!.uninstallBlocked)
+            }
+        }
+    }
+
+    @Test
+    fun protectionCanStillBeSwitchedOff_nothingIsBlocked() = runBlocking {
         val rig = owner()
-        val c = rig.coordinator()
+        val c = rig.coordinator(blockUninstall = false)
         assertEquals(EnforcementResult.Applied, c.apply(plan(FocusMode.FullFocus)))
         assertFalse(rig.device.uninstallBlocked)
         assertFalse(c.status.value.uninstallBlocked)
         assertFalse(rig.journal.stored!!.uninstallBlocked)
+    }
+
+    @Test
+    fun protectionThatCouldNotBeConfirmed_isRetriedByTheNextCheck() = runBlocking {
+        val rig = owner()
+        rig.device.refuseUninstallBlock = true
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        assertFalse(c.status.value.uninstallBlocked)
+        rig.device.refuseUninstallBlock = false
+        assertNull(c.check())
+        assertTrue(rig.device.uninstallBlocked)
+        assertTrue(c.status.value.uninstallBlocked)
+    }
+
+    // ---- restart recovery -----------------------------------------------------------------
+
+    /** A session was running (journal says what is held), the phone restarted, and fOCUS has a new process. */
+    private fun Rig.heldByTheSystem(vararg packages: String, protection: Boolean = true) {
+        device.suspended += packages
+        device.uninstallBlocked = protection
+        journal.stored = RestrictionJournalEntry(suspended = packages.toSet(), uninstallBlocked = protection)
+    }
+
+    private val stoppedShizukuCaps = DeviceCapabilities(DeploymentLevel.Regular, false, false, true, false, ShizukuState.NotRunning)
+
+    @Test
+    fun restore_whileShizukuIsStopped_isDeferred_andChangesNothing() = runBlocking {
+        val rig = Rig(stoppedShizukuCaps, appList)
+        rig.heldByTheSystem("com.game", "com.mail")
+        rig.device.unreachable = true
+        val c = rig.coordinator()
+
+        assertEquals(EnforcementResult.Deferred, c.restore(plan(FocusMode.SelectedApps, "com.game", "com.mail")))
+
+        assertEquals(setOf("com.game", "com.mail"), rig.device.suspended) // the blocks stay in force
+        assertTrue(rig.device.uninstallBlocked)
+        assertEquals(RestrictionJournalEntry(setOf("com.game", "com.mail"), uninstallBlocked = true), rig.journal.stored)
+        assertTrue(rig.device.log.isEmpty()) // not one suspend/unsuspend call
+        assertTrue(c.status.value.recoveryPending)
+        assertTrue(c.status.value.shizukuStopped)
+    }
+
+    @Test
+    fun restore_withAnUnreadableJournal_isDeferred_notFailed() = runBlocking {
+        val rig = Rig(stoppedShizukuCaps, appList)
+        rig.journal.failLoad = true
+        assertEquals(EnforcementResult.Deferred, rig.coordinator().restore(plan(FocusMode.FullFocus)))
+    }
+
+    @Test
+    fun restore_whenNothingIsHeldAndNothingCanEnforce_failsAsBefore() = runBlocking {
+        val rig = Rig(regularCaps, appList)
+        assertEquals(EnforcementResult.Failed(EndReason.DeviceUnsupported), rig.coordinator().restore(plan(FocusMode.FullFocus)))
+    }
+
+    @Test
+    fun restore_onDeviceOwner_worksWithoutShizuku_andReassertsProtection() = runBlocking {
+        val rig = owner() // Device Owner; Shizuku was never started after the restart
+        rig.heldByTheSystem("com.game", "com.social", "com.mail", protection = false) // protection lost or never confirmed
+        val c = rig.coordinator()
+
+        assertEquals(EnforcementResult.Applied, c.restore(plan(FocusMode.FullFocus)))
+
+        assertEquals(setOf("com.game", "com.social", "com.mail"), rig.device.suspended)
+        assertTrue(rig.device.uninstallBlocked)
+        assertFalse(c.status.value.recoveryPending)
+    }
+
+    @Test
+    fun restore_afterShizukuIsBack_completesTheRecovery_andReArmsTheProtection() = runBlocking {
+        val rig = Rig(stoppedShizukuCaps, appList)
+        rig.heldByTheSystem("com.game", "com.mail", protection = false)
+        rig.device.unreachable = true
+        val c = rig.coordinator()
+        assertEquals(EnforcementResult.Deferred, c.restore(plan(FocusMode.SelectedApps, "com.game", "com.mail")))
+
+        rig.device.unreachable = false
+        rig.device.caps = shizukuCaps
+        assertEquals(EnforcementResult.Applied, c.restore(plan(FocusMode.SelectedApps, "com.game", "com.mail")))
+
+        assertTrue(rig.device.uninstallBlocked)
+        assertFalse(c.status.value.recoveryPending)
+        assertFalse(c.status.value.shizukuStopped)
+        c.armShellTimer(20 * 60_000L)
+        assertEquals(setOf("com.game", "com.mail"), rig.device.timerPackages)
+    }
+
+    // ---- release must never lose the recovery information ----------------------------------
+
+    @Test
+    fun releaseWhileShizukuIsStopped_keepsEverything_andIsReportedAsPending() = runBlocking {
+        val rig = Rig(shizukuCaps, appList)
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        assertFalse(c.hasPendingRelease()) // a running session is not a pending release
+
+        rig.device.unreachable = true
+        c.release()
+
+        assertEquals(setOf("com.game", "com.social", "com.mail"), rig.journal.stored!!.suspended)
+        assertTrue(rig.journal.stored!!.uninstallBlocked) // protection is not dropped from the record either
+        assertTrue(c.hasPendingRelease())
+    }
+
+    @Test
+    fun pendingRelease_isCompletedWhenShizukuIsBack_andTheJournalIsThenCleared() = runBlocking {
+        val rig = Rig(shizukuCaps, appList)
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        rig.device.unreachable = true
+        c.release()
+
+        rig.device.unreachable = false
+        c.release()
+
+        assertTrue(rig.device.suspended.isEmpty())
+        assertFalse(rig.device.uninstallBlocked)
+        assertNull(rig.journal.stored)
+        assertFalse(c.hasPendingRelease())
+    }
+
+    @Test
+    fun release_freesEveryTargetApp_includingOnesTheSystemRefusedAtTheStart_andLateInstalls() = runBlocking {
+        val rig = owner()
+        rig.device.refuse = setOf("com.mail")
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        rig.apps.apps = appList + DiscoveredApp("com.new", "New")
+        c.check()
+        rig.device.refuse = emptySet()
+
+        c.release()
+
+        assertTrue(rig.device.suspended.isEmpty())
+        assertNull(rig.journal.stored)
+    }
+
+    @Test
+    fun aJournalThatCannotBeCleared_isNeverReportedAsClean() = runBlocking {
+        val rig = owner()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        rig.journal.failSave = true // clear() fails
+        c.release()
+        assertTrue(rig.journal.stored != null) // still there
+        rig.journal.failSave = false
+        assertTrue(c.hasPendingRelease())
+        c.release()
+        assertNull(rig.journal.stored)
     }
 
     @Test

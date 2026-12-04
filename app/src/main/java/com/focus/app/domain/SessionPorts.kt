@@ -78,6 +78,14 @@ sealed interface Capability {
 sealed interface EnforcementResult {
     data object Applied : EnforcementResult
     data class Failed(val reason: EndReason) : EnforcementResult
+
+    /**
+     * Only returned by [RestrictionEnforcer.restore]: the restrictions of a session that is already running cannot be
+     * re-established *right now* (for example Shizuku has not been started yet after a restart), but nothing says
+     * they are gone for good. The session keeps running, the recovery information stays stored, and the engine tries
+     * again when the device changes or after a delay. Never a reason to end a session or to clear anything.
+     */
+    data object Deferred : EnforcementResult
 }
 
 /**
@@ -89,6 +97,20 @@ interface RestrictionEnforcer {
 
     /** Must be idempotent: the engine calls it again after a restart to re-establish restrictions. */
     suspend fun apply(plan: SessionPlan): EnforcementResult
+
+    /**
+     * Re-establishes the restrictions of a session that was already running (after a restart or process death).
+     * Unlike [apply] it may answer [EnforcementResult.Deferred] when the device cannot enforce right now but the
+     * recovery information is intact. The default behaves like [apply], so simple enforcers need nothing more.
+     */
+    suspend fun restore(plan: SessionPlan): EnforcementResult = apply(plan)
+
+    /**
+     * True while an earlier [release] could not be completed (Shizuku stopped, a permission missing) and the
+     * recovery information is still stored, so the engine knows it has to try again. Also true when that
+     * information cannot be read, because then nothing can be ruled out.
+     */
+    suspend fun hasPendingRelease(): Boolean = false
 
     /**
      * Tells the enforcer how long the session still runs. The engine calls it right after a successful [apply]

@@ -16,12 +16,16 @@ import com.focus.app.domain.DeviceCapabilities
 import com.focus.app.domain.DeviceControl
 import com.focus.app.domain.InterruptionSnapshot
 import com.focus.app.domain.MutableLockTaskSignal
+import com.focus.app.domain.ProtectionPolicy
 import com.focus.app.domain.ShizukuState
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.merge
 import rikka.shizuku.Shizuku
+
+/** `UserManager.DISALLOW_APPS_CONTROL`: no force stop, no clearing data, no disabling from Settings. */
+private const val NO_CONTROL_APPS = "no_control_apps"
 
 /**
  * The only class that talks to `DevicePolicyManager` and `NotificationManager` for restrictions.
@@ -116,18 +120,67 @@ class AndroidDeviceControl(
         }
     }
 
-    // ---- Blocking uninstall (so fOCUS cannot simply be removed during a session) --------
+    // ---- Session protection: fOCUS and the Shizuku app cannot be removed, stopped or wiped -----
+
+    private fun shizukuAppInstalled(): Boolean = try {
+        app.packageManager.getPackageInfo(ProtectionPolicy.SHIZUKU_PACKAGE, 0)
+        true
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /**
+     * Device Owner protection, per package, for fOCUS and the Shizuku app:
+     * - uninstall: `setUninstallBlocked`;
+     * - force stop and clear data: `setUserControlDisabledPackages` (Android 11+). Before that there is no per-package
+     *   switch, so the user-wide `no_control_apps` restriction is tried instead (by its string key, because the
+     *   constant is newer than minSdk). A system that does not know it fails the read-back, and the status then says
+     *   the protection is not confirmed, never that it is on.
+     * Everything is saved by the system, so it survives a restart. Counts as done only when read back as requested.
+     * When removing, both packages are always named, so nothing is left behind if Shizuku was uninstalled meanwhile.
+     */
+    private fun setOwnerProtection(manager: DevicePolicyManager, blocked: Boolean): Boolean {
+        val everyTarget = setOf(app.packageName, ProtectionPolicy.SHIZUKU_PACKAGE)
+        val targets: Set<String> = if (blocked) {
+            buildSet<String> {
+                add(app.packageName)
+                if (shizukuAppInstalled()) add(ProtectionPolicy.SHIZUKU_PACKAGE)
+            }
+        } else {
+            everyTarget
+        }
+        return try {
+            var confirmed = true
+            for (pkg in targets) {
+                manager.setUninstallBlocked(admin, pkg, blocked)
+                if (manager.isUninstallBlocked(admin, pkg) != blocked) confirmed = false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val current = manager.getUserControlDisabledPackages(admin).toSet()
+                val wanted = if (blocked) current + targets else current - everyTarget
+                manager.setUserControlDisabledPackages(admin, wanted.toList())
+                val after = manager.getUserControlDisabledPackages(admin).toSet()
+                if (blocked && !after.containsAll(targets)) confirmed = false
+                if (!blocked && after.any { it in everyTarget }) confirmed = false
+            } else {
+                if (blocked) {
+                    manager.addUserRestriction(admin, NO_CONTROL_APPS)
+                } else {
+                    manager.clearUserRestriction(admin, NO_CONTROL_APPS)
+                }
+                if (manager.getUserRestrictions(admin).getBoolean(NO_CONTROL_APPS) != blocked) confirmed = false
+            }
+            confirmed
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
 
     override fun setUninstallBlocked(blocked: Boolean): Boolean {
         val manager = dpm
-        if (manager != null && isOwner()) {
-            return try {
-                manager.setUninstallBlocked(admin, app.packageName, blocked)
-                manager.isUninstallBlocked(admin, app.packageName) == blocked
-            } catch (_: SecurityException) {
-                false
-            }
-        }
+        if (manager != null && isOwner()) return setOwnerProtection(manager, blocked)
         // Not confirmable without Device Owner or Shizuku, in either direction: the engine keeps its journal.
         if (shizuku.state() != ShizukuState.Granted) return false
         return shizuku.setUninstallBlocked(blocked)

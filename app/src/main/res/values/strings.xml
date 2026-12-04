@@ -112,7 +112,8 @@
     <string name="active_shell_timer">Unblock timer</string>
     <string name="active_shell_timer_on">Runs in the system shell</string>
     <string name="active_shell_timer_failed_note">The system-shell timer could not be started. fOCUS itself will unblock the apps at the end, so fOCUS and Shizuku must still be installed and running then.</string>
-    <string name="active_uninstall_note">Uninstall protection is off, so fOCUS can still be removed during this session.</string>
+    <string name="active_uninstall_note">Protection against uninstalling, force-stopping and clearing the data of fOCUS and Shizuku could not be confirmed, so they could still be removed or stopped during this session. fOCUS keeps trying.</string>
+    <string name="active_recovery_pending_note">The phone restarted and Shizuku is not running yet. Blocked apps stay blocked and your session keeps its time. Start Shizuku: fOCUS then finishes the recovery by itself.</string>
     <string name="active_lock_task_note">Lock Task is on while fOCUS is open. Home, phone and emergency apps stay reachable.</string>
     <string name="active_limited_note">Limited: apps can still be opened on this device.</string>
     <string name="mode_enforcement_note">How strictly a mode is enforced depends on your device. Each mode is marked with what your device supports, and anything it cannot enforce is marked unsupported.</string>

@@ -29,6 +29,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
 /**
@@ -113,25 +115,31 @@ class FocusApplication : Application(), SessionControllerHolder {
             } catch (_: Exception) {
             }
         }
-        // A session can end while Shizuku is stopped, which leaves apps blocked and the journal open.
-        // When Shizuku (or anything else that matters) comes back and no session is running, finish the cleanup.
+        // Shizuku (or Device Owner, Do Not Disturb, an installed app) changed. One reconcile covers every case:
+        // - a session is running but could not be re-established after a restart (Shizuku was not started yet):
+        //   it is restored now, protection and the shell timer come back, and the recovery is complete;
+        // - a session ended while Shizuku was stopped, which left apps blocked and the journal open: the
+        //   release is finished now (the engine keeps the journal until every undo was confirmed).
+        // Bursts of events (several package changes at once) are merged, and nothing here may end the process.
         applicationScope.launch {
             try {
-                restrictions.deviceChanges().collect {
-                    val state = sessionController.state.value
-                    if (state is SessionState.Idle || state is SessionState.Finished) {
-                        try {
-                            restrictions.releaseIfNotApplied()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        }
+                restrictions.deviceChanges().conflate().collect {
+                    try {
+                        sessionController.reconcile()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                     }
+                    delay(DEVICE_CHANGE_PAUSE_MILLIS)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
             }
         }
+    }
+
+    private companion object {
+        const val DEVICE_CHANGE_PAUSE_MILLIS = 500L
     }
 }

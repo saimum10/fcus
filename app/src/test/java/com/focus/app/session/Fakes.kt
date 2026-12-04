@@ -86,6 +86,14 @@ class FakeEnforcer : RestrictionEnforcer {
     val applied = mutableListOf<SessionPlan>()
     var releaseCount = 0
     val armedTimers = mutableListOf<Long>()
+
+    /** What [restore] answers; null = the same as [apply] (the default of the real interface). */
+    var restoreResult: EnforcementResult? = null
+    val restored = mutableListOf<SessionPlan>()
+
+    /** While true, a release cannot be completed (Shizuku stopped): the recovery information stays and is reported. */
+    var releaseBlocked = false
+    private var releaseLeftOver = false
     override val losses: Flow<EndReason> = emptyFlow()
 
     override suspend fun capability(mode: FocusMode): Capability = capability
@@ -96,13 +104,22 @@ class FakeEnforcer : RestrictionEnforcer {
         return applyResult
     }
 
+    override suspend fun restore(plan: SessionPlan): EnforcementResult {
+        applyThrows?.let { throw it }
+        restored += plan
+        return restoreResult ?: apply(plan)
+    }
+
     override suspend fun armShellTimer(remainingMillis: Long) {
         armedTimers += remainingMillis
     }
 
     override suspend fun release() {
         releaseCount++
+        releaseLeftOver = releaseBlocked
     }
+
+    override suspend fun hasPendingRelease(): Boolean = releaseLeftOver
 }
 
 class FakeTime(var wall: Long, var elapsed: Long = 100_000L, var boot: Int? = 1) : TimeSource {

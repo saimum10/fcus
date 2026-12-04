@@ -148,7 +148,9 @@ interface DeviceControl {
     fun requestShizukuPermission(): Boolean = false
 
     /**
-     * Blocks (or un-blocks) uninstalling apps, so fOCUS cannot simply be removed during a session.
+     * Turns the session protection on or off: while on, fOCUS and the Shizuku app cannot be uninstalled,
+     * force-stopped or have their data cleared. (Device Owner: per package; Shizuku: the user-wide
+     * `no_uninstall_apps` and `no_control_apps` restrictions, which cover both apps.)
      * True only when the system confirmed the requested state. The default is for a device that
      * cannot do it: blocking fails, and there is nothing to undo.
      */
@@ -190,6 +192,12 @@ data class RestrictionStatus(
     val shellTimer: Boolean = false,
     /** A shell timer was wanted (Shizuku level) but is not confirmed running: fOCUS itself must still end the blocks. */
     val shellTimerFailed: Boolean = false,
+    /**
+     * A running session could not be re-established yet (Shizuku or Device Owner not usable after a restart). The
+     * blocks the system holds stay in force, the recovery information is kept, and fOCUS completes the recovery by
+     * itself as soon as the device can enforce again.
+     */
+    val recoveryPending: Boolean = false,
 )
 
 /** What the UI may ask about the device. Implemented by `session.RestrictionCoordinator`. */
