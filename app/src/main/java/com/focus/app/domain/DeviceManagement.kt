@@ -44,7 +44,7 @@ data class DeviceCapabilities(
     val notificationControlGranted: Boolean,
     /** Shizuku status. Does not change [level] by itself: only [ShizukuState.Granted] makes it Shizuku. */
     val shizuku: ShizukuState = ShizukuState.NotRunning,
-    /** What the last Shizuku steps really did, for the guide screen. Empty if none ran yet in this process. */
+    /** The debug log (Shizuku and restriction steps) for the guide screen. Empty if nothing ran yet in this process. */
     val shizukuDetails: String = "",
 )
 

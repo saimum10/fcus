@@ -26,9 +26,9 @@ object ProtectionPolicy {
         "com.android.phone" to ProtectionReason.Phone,
         "com.android.server.telecom" to ProtectionReason.Phone,
         "com.android.emergency" to ProtectionReason.Emergency,
-        // The Shizuku manager must stay openable: it is how the person restarts Shizuku, and
-        // without Shizuku fOCUS cannot un-suspend anything.
-        SHIZUKU_PACKAGE to ProtectionReason.SystemCore,
+        // The Shizuku manager is deliberately NOT protected: it can be blocked like any other app (the
+        // Shizuku service keeps running, it is a separate shell process). Risk: if Shizuku stops during
+        // a session (restart), the manager cannot be opened to start it again; see README.
     )
 
     fun classify(packageName: String, ownPackage: String, roles: ProtectedRoles): ProtectionReason? = when {

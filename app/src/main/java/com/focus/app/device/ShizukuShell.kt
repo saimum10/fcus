@@ -1,6 +1,7 @@
 package com.focus.app.device
 
 import android.content.pm.PackageManager
+import com.focus.app.domain.DebugLog
 import com.focus.app.domain.ShizukuState
 import java.io.IOException
 import java.util.concurrent.Callable
@@ -25,17 +26,10 @@ internal class ShizukuShell {
     /** Packages this process has confirmed suspended, used when `dumpsys` output cannot be read. */
     private val confirmedSuspended = HashSet<String>()
 
-    /** The last few results, newest last, for the guide screen: what each Shizuku step really did. */
-    private val recent = ArrayDeque<String>()
+    /** The shared debug log (Shizuku steps and restriction steps), newest last, for the guide screen. */
+    fun details(): String = DebugLog.text()
 
-    fun details(): String = synchronized(recent) { recent.joinToString("\n") }
-
-    private fun note(text: String) {
-        synchronized(recent) {
-            recent.addLast(text.take(240))
-            while (recent.size > MAX_NOTES) recent.removeFirst()
-        }
-    }
+    private fun note(text: String) = DebugLog.add("shizuku", text)
 
     fun state(): ShizukuState = try {
         when {
@@ -67,7 +61,7 @@ internal class ShizukuShell {
         val verb = if (suspended) "suspend" else "unsuspend"
         val script = "for p in \"\$@\"; do pm $verb --user 0 \"\$p\" 2>&1; done"
         val output = try {
-            run(script, valid, SUSPEND_TIMEOUT_SECONDS)
+            run(verb, script, valid, SUSPEND_TIMEOUT_SECONDS)
         } catch (e: Exception) {
             note("$verb: ${e.javaClass.simpleName}: ${e.message}")
             throw e
@@ -83,7 +77,12 @@ internal class ShizukuShell {
             if (suspended) confirmedSuspended += confirmed else confirmedSuspended -= valid.toSet()
         }
         val sample = output.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.endsWith(wanted) }
-        note("$verb: ${confirmed.size} of ${valid.size} confirmed" + (sample?.let { "; other output: $it" } ?: ""))
+        val unconfirmed = valid.filterNot { it in confirmed }
+        note(
+            "$verb: ${confirmed.size} of ${valid.size} confirmed" +
+                (if (unconfirmed.isNotEmpty()) "; not confirmed (first 5): ${unconfirmed.take(5).joinToString()}" else "") +
+                (sample?.let { "; other output: $it" } ?: ""),
+        )
         return invalid + valid.filterNot { it in confirmed }
     }
 
@@ -93,7 +92,7 @@ internal class ShizukuShell {
         if (valid.isEmpty()) return
         val started = System.currentTimeMillis()
         try {
-            run("for p in \"\$@\"; do am force-stop --user 0 \"\$p\" >/dev/null 2>&1; done", valid, STOP_TIMEOUT_SECONDS)
+            run("stop", "for p in \"\$@\"; do am force-stop --user 0 \"\$p\" >/dev/null 2>&1; done", valid, STOP_TIMEOUT_SECONDS)
             note("stop: ${valid.size} apps in ${(System.currentTimeMillis() - started) / 1000}s")
         } catch (e: Exception) {
             note("stop: ${e.javaClass.simpleName}: ${e.message}")
@@ -109,7 +108,7 @@ internal class ShizukuShell {
             "o=\$(dumpsys package \"\$p\" 2>/dev/null | grep -o 'suspended=[a-z]*' | head -n 1); " +
             "echo \"\$p \${o:-unknown}\"; done"
         val output = try {
-            run(script, valid, VERIFY_TIMEOUT_SECONDS)
+            run("verify", script, valid, VERIFY_TIMEOUT_SECONDS)
         } catch (e: Exception) {
             note("verify: ${e.javaClass.simpleName}: ${e.message}")
             throw e
@@ -152,7 +151,7 @@ internal class ShizukuShell {
             "pm set-user-restriction --user 0 no_control_apps $value >/dev/null 2>&1; " +
             "if dumpsys user 2>/dev/null | grep -q no_uninstall_apps; then echo present; else echo absent; fi"
         val lines = try {
-            run(script, emptyList(), BLOCK_TIMEOUT_SECONDS).lines().map { it.trim() }
+            run("uninstall-block", script, emptyList(), BLOCK_TIMEOUT_SECONDS).lines().map { it.trim() }
         } catch (e: Exception) {
             note("uninstall block: ${e.javaClass.simpleName}: ${e.message}")
             throw e
@@ -163,21 +162,32 @@ internal class ShizukuShell {
         return if (blocked) succeeded && listed else succeeded || !listed
     }
 
-    private fun run(script: String, args: List<String>, timeoutSeconds: Long): String {
+    private fun run(label: String, script: String, args: List<String>, timeoutSeconds: Long): String {
         check(state() == ShizukuState.Granted) { "Shizuku is not running or not allowed" }
+        val started = System.nanoTime()
+        fun elapsedMillis(): Long = (System.nanoTime() - started) / 1_000_000
+        note("$label: start, ${args.size} apps, limit ${timeoutSeconds}s")
         val command = arrayOf("sh", "-c", script, "sh") + args.toTypedArray()
-        val process = newProcess(command)
+        val process = try {
+            newProcess(command)
+        } catch (e: IOException) {
+            note("$label: could not start after ${elapsedMillis()} ms: ${e.message}")
+            throw e
+        }
         // Reading blocks until the command ends, so it runs on its own thread and the wait has a real limit.
         val reader = executor.submit(Callable { process.inputStream.bufferedReader().readText() })
         try {
             val text = try {
                 reader.get(timeoutSeconds, TimeUnit.SECONDS)
             } catch (_: TimeoutException) {
+                note("$label: TIMEOUT after ${elapsedMillis()} ms (limit ${timeoutSeconds}s)")
                 throw IOException("command timed out after ${timeoutSeconds}s")
             } catch (e: ExecutionException) {
+                note("$label: read failed after ${elapsedMillis()} ms: ${e.cause?.message}")
                 throw IOException("command failed: ${e.cause?.message}", e.cause)
             }
             process.waitFor(5, TimeUnit.SECONDS)
+            note("$label: finished in ${elapsedMillis()} ms, ${text.length} chars of output")
             return text
         } finally {
             reader.cancel(true)
@@ -206,7 +216,6 @@ internal class ShizukuShell {
 
     private companion object {
         const val REQUEST_CODE = 4711
-        const val MAX_NOTES = 6
         const val STOP_TIMEOUT_SECONDS = 30L
         const val SUSPEND_TIMEOUT_SECONDS = 120L
         const val VERIFY_TIMEOUT_SECONDS = 60L

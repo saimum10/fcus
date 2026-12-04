@@ -2,6 +2,7 @@ package com.focus.app.session
 
 import com.focus.app.domain.Capability
 import com.focus.app.domain.DeploymentLevel
+import com.focus.app.domain.DebugLog
 import com.focus.app.domain.DeviceControl
 import com.focus.app.domain.DeviceManagement
 import com.focus.app.domain.EndReason
@@ -49,6 +50,9 @@ import kotlinx.coroutines.withContext
  * - **Idempotent.** Applying twice, or after a restart, converges on the same state.
  * - **Loss detection.** [losses] re-checks on system events and once a minute.
  * - **Never overwrites the person's own changes** (Do Not Disturb) and never touches protected apps.
+ * - **Uninstall protection is off by default** ([blockUninstall] = false): the `no_uninstall_apps` /
+ *   `no_control_apps` restrictions are not set. Whatever an earlier version left set is still undone on release.
+ * - **Debug log.** The main steps, counts and timings go to [DebugLog] (shown on the guide screen).
  */
 class RestrictionCoordinator(
     private val device: DeviceControl,
@@ -57,6 +61,7 @@ class RestrictionCoordinator(
     private val time: TimeSource,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val checkIntervalMillis: Long = 60_000L,
+    private val blockUninstall: Boolean = false,
 ) : RestrictionEnforcer, DeviceManagement {
 
     private val mutex = Mutex()
@@ -93,11 +98,18 @@ class RestrictionCoordinator(
     // ---- apply --------------------------------------------------------------------------
 
     override suspend fun apply(plan: SessionPlan): EnforcementResult =
-        mutex.withLock { withContext(io) { applyLocked(plan) } }
+        mutex.withLock {
+            withContext(io) {
+                val result = applyLocked(plan)
+                DebugLog.add("apply", "result: $result")
+                result
+            }
+        }
 
     private suspend fun applyLocked(plan: SessionPlan): EnforcementResult {
         val caps = device.current()
         val support = ModeSupport.capability(plan.mode, caps)
+        DebugLog.add("apply", "mode=${plan.mode} level=${caps.level} canSuspend=${caps.canSuspendApps} support=$support")
         if (support is Capability.Unavailable) return EnforcementResult.Failed(support.reason.toEndReason())
 
         val discovered: List<DiscoveredApp> = try {
@@ -108,6 +120,11 @@ class RestrictionCoordinator(
             return EnforcementResult.Failed(EndReason.PolicyFailure)
         }
         val wanted = RestrictionPlanner.plan(plan.mode, plan.packages, discovered, caps)
+        DebugLog.add(
+            "apply",
+            "plan: suspend=${wanted.suspend.size} lockTask=${wanted.lockTask.size} silence=${wanted.silence}; " +
+                "apps seen=${discovered.size}, protected=${discovered.count { it.isProtected }}",
+        )
         if (wanted.isEmpty) return EnforcementResult.Failed(EndReason.PolicyFailure)
 
         val prior: RestrictionJournalEntry = try {
@@ -123,7 +140,7 @@ class RestrictionCoordinator(
             suspended = prior.suspended + wanted.suspend,
             lockTaskSet = prior.lockTaskSet || wanted.lockTask.isNotEmpty(),
             interruption = snapshot,
-            uninstallBlocked = prior.uninstallBlocked || wanted.suspend.isNotEmpty(),
+            uninstallBlocked = prior.uninstallBlocked || (blockUninstall && wanted.suspend.isNotEmpty()),
         )
         if (!saveJournal(entry)) return EnforcementResult.Failed(EndReason.InternalError)
 
@@ -131,17 +148,23 @@ class RestrictionCoordinator(
         val stale = prior.suspended - wanted.suspend
         if (stale.isNotEmpty()) safely { device.setSuspended(stale, false) }
 
-        // Running apps are stopped first, then suspended so they cannot start again. Protected apps (fOCUS, Shizuku,
+        // Running apps are stopped first, then suspended so they cannot start again. Protected apps (fOCUS,
         // home, phone, emergency, settings) are never in this set. A failed stop is not fatal: suspending stops the app too.
-        if (wanted.suspend.isNotEmpty()) safely { device.forceStop(wanted.suspend) }
+        if (wanted.suspend.isNotEmpty()) safely { timed("forceStop") { device.forceStop(wanted.suspend) } }
 
         val refused: Set<String> =
-            if (wanted.suspend.isEmpty()) emptySet() else safelyOr(wanted.suspend) { device.setSuspended(wanted.suspend, true) }
+            if (wanted.suspend.isEmpty()) emptySet() else safelyOr(wanted.suspend) { timed("suspend") { device.setSuspended(wanted.suspend, true) } }
         val confirmed: Set<String> =
-            if (wanted.suspend.isEmpty()) emptySet() else safelyOr(emptySet<String>()) { device.suspendedAmong(wanted.suspend - refused) }
+            if (wanted.suspend.isEmpty()) emptySet() else safelyOr(emptySet<String>()) { timed("verify") { device.suspendedAmong(wanted.suspend - refused) } }
         val missing = wanted.suspend - confirmed
         val strict = plan.mode == FocusMode.SelectedApps
+        DebugLog.add(
+            "apply",
+            "suspend result: requested=${wanted.suspend.size} refused=${refused.size} confirmed=${confirmed.size} " +
+                "missing=${missing.size}" + (if (missing.isNotEmpty()) " (first 5: ${missing.take(5).joinToString()})" else ""),
+        )
         if (wanted.suspend.isNotEmpty() && (confirmed.isEmpty() || (strict && missing.isNotEmpty()))) {
+            DebugLog.add("apply", "failing: " + (if (confirmed.isEmpty()) "nothing was confirmed suspended" else "selected apps not all confirmed") + "; releasing")
             releaseLocked()
             return EnforcementResult.Failed(EndReason.PolicyFailure)
         }
@@ -156,7 +179,7 @@ class RestrictionCoordinator(
         }
         val lockTask = wanted.lockTask.isNotEmpty() && safelyOr(false) { device.setLockTaskAllowlist(wanted.lockTask) }
         // Best effort: if the system refuses, the session still runs and the screen says fOCUS can be uninstalled.
-        val uninstallBlocked = wanted.suspend.isNotEmpty() && safelyOr(false) { device.setUninstallBlocked(true) }
+        val uninstallBlocked = blockUninstall && wanted.suspend.isNotEmpty() && safelyOr(false) { device.setUninstallBlocked(true) }
 
         val record = Applied(
             plan = plan,
@@ -229,6 +252,11 @@ class RestrictionCoordinator(
             remainingSnapshot = snapshot
         }
 
+        DebugLog.add(
+            "release",
+            "toFree=${toFree.size} stillSuspended=${stillSuspended.size} lockCleared=$lockCleared " +
+                "uninstallBlockCleared=$blockCleared dndRestored=${remainingSnapshot == null} clean=$clean",
+        )
         try {
             if (clean) {
                 journal.clear()
@@ -263,7 +291,13 @@ class RestrictionCoordinator(
     }
 
     /** Re-checks the running restrictions. Returns why they stopped working, or null if all is well. */
-    suspend fun check(): EndReason? = mutex.withLock { withContext(io) { checkLocked() } }
+    suspend fun check(): EndReason? = mutex.withLock {
+        withContext(io) {
+            val reason = checkLocked()
+            if (reason != null) DebugLog.add("check", "restrictions lost: $reason")
+            reason
+        }
+    }
 
     private suspend fun checkLocked(): EndReason? {
         val state = applied ?: return null
@@ -367,7 +401,10 @@ class RestrictionCoordinator(
     private inline fun safely(block: () -> Unit) {
         try {
             block()
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DebugLog.add("error", "${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -375,8 +412,19 @@ class RestrictionCoordinator(
         block()
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        DebugLog.add("error", "${e.javaClass.simpleName}: ${e.message}")
         fallback
+    }
+
+    /** Runs [block] and logs how long it took, also when it throws. */
+    private inline fun <T> timed(label: String, block: () -> T): T {
+        val started = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            DebugLog.add("apply", "$label took ${(System.nanoTime() - started) / 1_000_000} ms")
+        }
     }
 
     private fun UnavailableReason.toEndReason(): EndReason = when (this) {

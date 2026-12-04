@@ -1,6 +1,8 @@
 package com.focus.app.ui.guide
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -131,9 +133,10 @@ fun PermissionGuideScreen(
             }
         }
 
-        if (!owner && caps.shizukuDetails.isNotEmpty()) {
+        if (caps.shizukuDetails.isNotEmpty()) {
             SectionLabel(stringResource(R.string.guide_shizuku_details_heading))
             NoteText(caps.shizukuDetails)
+            SecondaryButton(stringResource(R.string.guide_log_copy_action), { copyLog(context, caps.shizukuDetails) })
         }
 
         Hairline()
@@ -163,6 +166,11 @@ fun PermissionGuideScreen(
             if (releaseFailed) NoteText(stringResource(R.string.guide_release_failed))
         }
     }
+}
+
+private fun copyLog(context: Context, text: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("fOCUS debug log", text))
 }
 
 @Composable

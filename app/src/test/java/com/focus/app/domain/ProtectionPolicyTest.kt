@@ -60,7 +60,7 @@ class ProtectionPolicyTest {
     }
 
     @Test
-    fun shizukuApp_isProtected_soThePersonCanAlwaysRestartIt() {
-        assertEquals(ProtectionReason.SystemCore, classify("moe.shizuku.privileged.api"))
+    fun shizukuApp_isNotProtected_soItCanBeBlockedLikeAnyOtherApp() {
+        assertEquals(null, classify("moe.shizuku.privileged.api"))
     }
 }

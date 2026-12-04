@@ -45,3 +45,7 @@ Shizuku loss no longer ends a session (Applied.viaShizuku, status.shizukuStopped
 After third device test (Full focus failed at start: "system refused or removed the restriction"): cause not found by reading. Added real command timeouts (reader thread) and "Last Shizuku results" on the guide screen (ShizukuShell.details) to see which step fails. NOT run.
 
 CI: added a "Publish GitHub Release" step (job permission contents: write; tags v* and the default branch; pre-release build-<run number>). Not run.
+
+Uninstall protection switched off + debug log: RestrictionCoordinator(blockUninstall = false) by default (release still undoes a leftover block). New domain/DebugLog (80 lines, memory only) filled by RestrictionCoordinator (plan, per-step timings, refused/confirmed counts, swallowed errors, release result, losses) and ShizukuShell (per command: start, duration, TIMEOUT, output size). Guide screen shows it under "Debug log" with a Copy button. Tests: DebugLogTest, coordinator tests pass blockUninstall = true where they need it, new default-off test. NOT built or run.
+
+Shizuku manager app removed from the protected list (ProtectionPolicy), so it is blocked like any other app in Full/Call only/Scheduled focus and can be selected in Selected apps. Risk documented in README (cannot restart Shizuku mid-session). ProtectionPolicyTest updated. NOT built or run.

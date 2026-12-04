@@ -60,7 +60,8 @@
     <string name="guide_shizuku_body">Shizuku lets fOCUS block apps without a factory reset: it runs the system command that pauses an app, with the same rights as a computer connected by USB debugging. Install Shizuku, start it (on Android 11 or newer, through Wireless debugging in Developer options), then allow fOCUS.\n\nShizuku stops when the phone restarts, so start it again before a session. If Shizuku stops during a session, the session keeps running and blocked apps stay blocked; start Shizuku again so fOCUS can check them. If the time runs out while Shizuku is stopped, apps stay blocked until Shizuku runs again. The Shizuku app, settings, phone, emergency and home apps are never blocked, so you can always start Shizuku again.</string>
     <string name="guide_shizuku_note_not_running">Shizuku is not running. Install it if you have not, open it, start it, then come back here.</string>
     <string name="guide_shizuku_note_permission">If no dialog appears, open Shizuku, go to authorized apps and allow fOCUS there.</string>
-    <string name="guide_shizuku_details_heading">Last Shizuku results</string>
+    <string name="guide_shizuku_details_heading">Debug log</string>
+    <string name="guide_log_copy_action">Copy log</string>
     <string name="guide_shizuku_action">Allow Shizuku access</string>
     <string name="guide_shizuku_open_action">Open Shizuku</string>
     <string name="guide_shizuku_note">fOCUS blocks apps through Shizuku. Selected apps, Full focus, Call only and Scheduled focus pause apps: they cannot be opened and send no notifications until the session ends. Lock Task is not available this way. fOCUS itself, the home screen, phone, emergency, settings and Shizuku apps are never paused.</string>
@@ -108,7 +109,7 @@
     <string name="active_notifications">Notifications</string>
     <string name="active_notifications_silenced">Silenced except calls</string>
     <string name="active_shizuku_stopped_note">Shizuku has stopped. Blocked apps stay blocked and this session keeps running. Start Shizuku again so fOCUS can check the blocks and end the session cleanly.</string>
-    <string name="active_uninstall_note">fOCUS could not block uninstalling itself on this device, so it can still be removed during this session.</string>
+    <string name="active_uninstall_note">Uninstall protection is off, so fOCUS can still be removed during this session.</string>
     <string name="active_lock_task_note">Lock Task is on while fOCUS is open. Home, phone and emergency apps stay reachable.</string>
     <string name="active_limited_note">Limited: apps can still be opened on this device.</string>
     <string name="mode_enforcement_note">How strictly a mode is enforced depends on your device. Each mode is marked with what your device supports, and anything it cannot enforce is marked unsupported.</string>

@@ -45,7 +45,8 @@ class RestrictionCoordinatorTest {
         val apps = FakeApps(apps)
         val time = FakeTime(wall = 1_000_000L)
 
-        fun coordinator() = RestrictionCoordinator(device, journal, apps, time, io = Dispatchers.Unconfined)
+        fun coordinator(blockUninstall: Boolean = false) =
+            RestrictionCoordinator(device, journal, apps, time, io = Dispatchers.Unconfined, blockUninstall = blockUninstall)
     }
 
     private fun owner() = Rig(ownerCaps, appList)
@@ -424,9 +425,19 @@ class RestrictionCoordinatorTest {
     }
 
     @Test
-    fun suspendingApps_alsoBlocksUninstall_andReleaseUndoesIt() = runBlocking {
+    fun uninstallProtectionIsOffByDefault_nothingIsBlocked() = runBlocking {
         val rig = owner()
         val c = rig.coordinator()
+        assertEquals(EnforcementResult.Applied, c.apply(plan(FocusMode.FullFocus)))
+        assertFalse(rig.device.uninstallBlocked)
+        assertFalse(c.status.value.uninstallBlocked)
+        assertFalse(rig.journal.stored!!.uninstallBlocked)
+    }
+
+    @Test
+    fun suspendingApps_alsoBlocksUninstall_whenEnabled_andReleaseUndoesIt() = runBlocking {
+        val rig = owner()
+        val c = rig.coordinator(blockUninstall = true)
         c.apply(plan(FocusMode.FullFocus))
         assertTrue(rig.device.uninstallBlocked)
         assertTrue(c.status.value.uninstallBlocked)
@@ -440,7 +451,7 @@ class RestrictionCoordinatorTest {
     fun uninstallBlockRefused_sessionStillRuns_andStatusSaysSo() = runBlocking {
         val rig = owner()
         rig.device.refuseUninstallBlock = true
-        val c = rig.coordinator()
+        val c = rig.coordinator(blockUninstall = true)
         assertEquals(EnforcementResult.Applied, c.apply(plan(FocusMode.FullFocus)))
         assertFalse(c.status.value.uninstallBlocked)
     }
@@ -448,7 +459,7 @@ class RestrictionCoordinatorTest {
     @Test
     fun uninstallBlockThatCannotBeUndone_keepsTheJournal_untilItCan() = runBlocking {
         val rig = owner()
-        val c = rig.coordinator()
+        val c = rig.coordinator(blockUninstall = true)
         c.apply(plan(FocusMode.FullFocus))
         rig.device.refuseUninstallUnblock = true
         c.release()
