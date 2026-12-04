@@ -133,6 +133,26 @@ class AndroidDeviceControl(
         return shizuku.setUninstallBlocked(blocked)
     }
 
+    // ---- Shell timer (Shizuku only) -----------------------------------------------------
+    // A Device Owner needs none of this: its suspensions are held by fOCUS itself and survive a reboot.
+
+    override fun startUnblockTimer(packages: Set<String>, remainingSeconds: Long): Boolean {
+        if (isOwner() || shizuku.state() != ShizukuState.Granted) return false
+        return shizuku.startUnblockTimer(packages, remainingSeconds)
+    }
+
+    override fun cancelUnblockTimer(): Boolean {
+        if (isOwner()) return true
+        // Without a usable Shizuku the timer cannot be reached, so "nothing left" is not confirmed.
+        if (shizuku.state() != ShizukuState.Granted) return false
+        return shizuku.cancelUnblockTimer()
+    }
+
+    override fun unblockTimerRunning(): Boolean {
+        if (isOwner() || shizuku.state() != ShizukuState.Granted) return false
+        return shizuku.unblockTimerRunning()
+    }
+
     // ---- Device Owner: Lock Task --------------------------------------------------------
 
     override fun setLockTaskAllowlist(packages: Set<String>?): Boolean {

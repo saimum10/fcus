@@ -82,6 +82,10 @@ class RestrictionCoordinator(
         val viaShizuku: Boolean,
         val limitNote: Capability,
         val appliedAtElapsed: Long,
+        /** Elapsed-clock time at which the shell timer must fire; null when none was asked for. */
+        var timerEndElapsed: Long? = null,
+        /** The apps the running shell timer will un-suspend; null when it is not confirmed running. */
+        var timerPackages: Set<String>? = null,
     )
 
     override val status: StateFlow<RestrictionStatus> = mutableStatus
@@ -94,6 +98,36 @@ class RestrictionCoordinator(
     fun deviceChanges(): Flow<Unit> = device.changes()
 
     override suspend fun capability(mode: FocusMode): Capability = ModeSupport.capability(mode, device.current())
+
+    // ---- shell timer --------------------------------------------------------------------
+
+    /**
+     * Arms the timer that un-suspends the apps from the system shell (Shizuku level only: a Device Owner
+     * holds its suspensions itself). Best effort: if it cannot be started the session still runs and the
+     * status says so. [check] restarts it if it died or the app list changed.
+     */
+    override suspend fun armShellTimer(remainingMillis: Long) {
+        mutex.withLock {
+            withContext(io) {
+                val state = applied ?: return@withContext
+                if (!state.viaShizuku) return@withContext
+                state.timerEndElapsed = time.now().elapsedMillis + remainingMillis
+                startTimerLocked(state)
+                publish(state)
+            }
+        }
+    }
+
+    private fun startTimerLocked(state: Applied) {
+        val end = state.timerEndElapsed ?: return
+        val left = end - time.now().elapsedMillis
+        val packages = state.suspended + state.refused
+        if (left <= 0L || packages.isEmpty()) return
+        val seconds = (left + 999L) / 1000L
+        val ok = safelyOr(false) { timed("timerStart") { device.startUnblockTimer(packages, seconds) } }
+        state.timerPackages = if (ok) packages else null
+        DebugLog.add("timer", "shell timer " + (if (ok) "running" else "NOT started") + ": ${packages.size} apps, ${seconds}s")
+    }
 
     // ---- apply --------------------------------------------------------------------------
 
@@ -227,6 +261,11 @@ class RestrictionCoordinator(
         var clean = true
 
         val toFree = (entry?.suspended ?: emptySet()) + (inMemory?.suspended ?: emptySet()) + (inMemory?.refused ?: emptySet())
+        // The shell timer would un-suspend by itself later; an early end must stop it. Not asked when nothing was ever suspended.
+        if (toFree.isNotEmpty() || inMemory?.timerEndElapsed != null) {
+            val stopped = safelyOr(false) { device.cancelUnblockTimer() }
+            DebugLog.add("release", "shell timer cancelled=$stopped")
+        }
         var stillSuspended: Set<String> = emptySet()
         if (toFree.isNotEmpty()) {
             val refused = safelyOr(toFree) { device.setSuspended(toFree, false) }
@@ -330,6 +369,10 @@ class RestrictionCoordinator(
             val settled = time.now().elapsedMillis - state.appliedAtElapsed > SILENCE_GRACE_MILLIS
             if (settled && !safelyOr(true) { device.isSilenced() }) return EndReason.EnforcementLost
         }
+        if (state.viaShizuku && caps.canSuspendApps && state.timerEndElapsed != null) {
+            val alive = state.timerPackages != null && safelyOr(false) { device.unblockTimerRunning() }
+            if (!alive || state.timerPackages != state.suspended + state.refused) startTimerLocked(state)
+        }
         publish(state)
         return null
     }
@@ -387,6 +430,8 @@ class RestrictionCoordinator(
             limit = (state.limitNote as? Capability.Limited)?.limit,
             uninstallBlocked = state.uninstallBlocked,
             shizukuStopped = shizukuStopped,
+            shellTimer = state.timerPackages != null,
+            shellTimerFailed = state.viaShizuku && state.timerEndElapsed != null && state.timerPackages == null,
         )
     }
 

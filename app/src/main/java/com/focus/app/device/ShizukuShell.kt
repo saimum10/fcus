@@ -162,6 +162,55 @@ internal class ShizukuShell {
         return if (blocked) succeeded && listed else succeeded || !listed
     }
 
+    /**
+     * Starts a detached shell timer that un-suspends [packages] by itself after [remainingSeconds].
+     *
+     * The timer is a plain shell script running as the shell user (started through Shizuku with
+     * `setsid nohup`), so it does not depend on fOCUS or on Shizuku staying installed or running.
+     * It counts against `/proc/uptime` (the boot clock, which keeps counting in deep sleep), so a
+     * changed wall clock or time zone cannot shorten it. A reboot ends it (the shell has no
+     * boot hook); suspensions made with `pm suspend` survive a reboot, see README.
+     *
+     * Replaces any timer that is already running. True only if the script is confirmed alive.
+     */
+    fun startUnblockTimer(packages: Set<String>, remainingSeconds: Long): Boolean {
+        val valid = packages.filter { PACKAGE_NAME.matches(it) }
+        if (valid.isEmpty() || remainingSeconds <= 0L) return false
+        val output = try {
+            run("timer-start", shellScript(TIMER_START_SCRIPT), listOf(remainingSeconds.toString()) + valid, TIMER_TIMEOUT_SECONDS)
+        } catch (e: Exception) {
+            note("timer start: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+        val started = output.lineSequence().any { it.trim() == "started" }
+        note("timer start: ${valid.size} apps, ${remainingSeconds}s, confirmed=$started" + (if (started) "" else "; output: ${output.trim().take(120)}"))
+        return started
+    }
+
+    /** Stops the shell timer and removes its files. True when no timer is left (also when none was running). */
+    fun cancelUnblockTimer(): Boolean {
+        val output = try {
+            run("timer-cancel", shellScript(TIMER_CANCEL_SCRIPT), emptyList(), TIMER_TIMEOUT_SECONDS)
+        } catch (e: Exception) {
+            note("timer cancel: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+        val cancelled = output.lineSequence().any { it.trim() == "cancelled" }
+        note("timer cancel: confirmed=$cancelled")
+        return cancelled
+    }
+
+    /** Whether the shell timer is alive right now. */
+    fun unblockTimerRunning(): Boolean {
+        val output = try {
+            run("timer-check", shellScript(TIMER_CHECK_SCRIPT), emptyList(), TIMER_TIMEOUT_SECONDS)
+        } catch (e: Exception) {
+            note("timer check: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+        return output.lineSequence().any { it.trim() == "running" }
+    }
+
     private fun run(label: String, script: String, args: List<String>, timeoutSeconds: Long): String {
         check(state() == ShizukuState.Granted) { "Shizuku is not running or not allowed" }
         val started = System.nanoTime()
@@ -220,6 +269,83 @@ internal class ShizukuShell {
         const val SUSPEND_TIMEOUT_SECONDS = 120L
         const val VERIFY_TIMEOUT_SECONDS = 60L
         const val BLOCK_TIMEOUT_SECONDS = 30L
+        const val TIMER_TIMEOUT_SECONDS = 20L
+
+        /** Where the shell timer keeps its files (end, pkgs, pid, run.sh). The shell user can write here. */
+        const val TIMER_DIR = "/data/local/tmp/focus_timer"
+
+        /**
+         * The scripts below are written with `§` where the shell needs a dollar sign, so Kotlin does not
+         * treat it as a string template; [shellScript] swaps it back. `$TIMER_DIR` is a Kotlin template.
+         */
+        fun shellScript(text: String): String = text.trimIndent().replace('§', '$')
+
+        /** args: seconds, then package names. Prints `started` once the background script is alive. */
+        val TIMER_START_SCRIPT = """
+            D=$TIMER_DIR
+            S="§1"
+            shift
+            mkdir -p "§D" || { echo mkdirfailed; exit 1; }
+            P=§(cat "§D/pid" 2>/dev/null)
+            if [ -n "§P" ] && tr '\0' ' ' < /proc/§P/cmdline 2>/dev/null | grep -q focus_timer; then kill "§P" 2>/dev/null; fi
+            rm -f "§D/pid" "§D/left"
+            NOW=§(cut -d. -f1 /proc/uptime)
+            echo §((NOW + S)) > "§D/end"
+            : > "§D/pkgs"
+            for p in "§@"; do echo "§p" >> "§D/pkgs"; done
+            cat > "§D/run.sh" <<'EOF'
+            D="§1"
+            echo §§ > "§D/pid"
+            while :; do
+              [ -f "§D/end" ] || exit 0
+              END=§(cat "§D/end")
+              NOW=§(cut -d. -f1 /proc/uptime)
+              [ "§NOW" -ge "§END" ] && break
+              LEFT=§((END - NOW))
+              [ "§LEFT" -gt 20 ] && LEFT=20
+              sleep "§LEFT"
+            done
+            TRY=0
+            while [ "§TRY" -lt 5 ]; do
+              : > "§D/left"
+              while read -r p; do
+                [ -n "§p" ] || continue
+                out=§(pm unsuspend --user 0 "§p" 2>&1)
+                case "§out" in *"new suspended state: false"*) ;; *) echo "§p" >> "§D/left" ;; esac
+              done < "§D/pkgs"
+              [ -s "§D/left" ] || break
+              mv "§D/left" "§D/pkgs"
+              TRY=§((TRY + 1))
+              sleep 5
+            done
+            rm -f "§D/end" "§D/pid" "§D/pkgs" "§D/left"
+            EOF
+            setsid nohup sh "§D/run.sh" "§D" </dev/null >/dev/null 2>&1 &
+            I=0
+            while [ "§I" -lt 6 ]; do
+              sleep 0.5
+              P=§(cat "§D/pid" 2>/dev/null)
+              if [ -n "§P" ] && kill -0 "§P" 2>/dev/null; then echo started; exit 0; fi
+              I=§((I + 1))
+            done
+            echo notstarted
+        """
+
+        /** Removes the end file first (the script exits on its own when it is gone), then kills it. Prints `cancelled`. */
+        val TIMER_CANCEL_SCRIPT = """
+            D=$TIMER_DIR
+            rm -f "§D/end"
+            P=§(cat "§D/pid" 2>/dev/null)
+            if [ -n "§P" ] && tr '\0' ' ' < /proc/§P/cmdline 2>/dev/null | grep -q focus_timer; then kill "§P" 2>/dev/null; fi
+            rm -f "§D/pid" "§D/pkgs" "§D/left"
+            echo cancelled
+        """
+
+        val TIMER_CHECK_SCRIPT = """
+            D=$TIMER_DIR
+            P=§(cat "§D/pid" 2>/dev/null)
+            if [ -f "§D/end" ] && [ -n "§P" ] && kill -0 "§P" 2>/dev/null; then echo running; else echo stopped; fi
+        """
         val executor = Executors.newCachedThreadPool { r -> Thread(r, "shizuku-shell").apply { isDaemon = true } }
         val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
     }

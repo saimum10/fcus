@@ -19,3 +19,4 @@ Depends on `domain`.
   requests no policies and does nothing by itself.
 - `ShizukuShell`: the only class that talks to Shizuku; runs `pm suspend` / `pm unsuspend` / `dumpsys package` with shell rights. Used by `AndroidDeviceControl` when fOCUS is not Device Owner but Shizuku is running and allowed.
 - `NoRestrictionEnforcer`: the truthful stand-in with no engine (tests); unused by the app since Phase 5.
+- Shell timer (inside `ShizukuShell`, Shizuku level only): a detached `setsid nohup` script running as the shell user un-suspends the apps at the end by itself, so removing fOCUS or stopping Shizuku does not leave them blocked. Counts on `/proc/uptime` (not the wall clock); files in `/data/local/tmp/focus_timer`. A reboot ends it (no shell boot hook). A Device Owner does not use it.

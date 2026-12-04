@@ -280,6 +280,86 @@ class RestrictionCoordinatorTest {
         assertNull(rig.journal.stored)
     }
 
+    // ---- shell timer ---------------------------------------------------------------------
+
+    private fun shizuku() = Rig(shizukuCaps, appList)
+
+    @Test
+    fun shellTimer_isArmedWithTheSuspendedApps_andTheRemainingTimeRoundedUp() = runBlocking {
+        val rig = shizuku()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.SelectedApps, "com.game", "com.mail"))
+        c.armShellTimer(90_500L)
+        assertEquals(setOf("com.game", "com.mail"), rig.device.timerPackages)
+        assertEquals(91L, rig.device.timerSeconds)
+        assertTrue(c.status.value.shellTimer)
+    }
+
+    @Test
+    fun shellTimer_isNotUsedOnADeviceOwner() = runBlocking {
+        val rig = owner()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.SelectedApps, "com.game"))
+        c.armShellTimer(60_000L)
+        assertEquals(0, rig.device.timerStarts)
+        assertFalse(c.status.value.shellTimer)
+        assertFalse(c.status.value.shellTimerFailed)
+    }
+
+    @Test
+    fun shellTimer_failingToStart_doesNotEndTheSession_butIsReported() = runBlocking {
+        val rig = shizuku()
+        rig.device.refuseTimer = true
+        val c = rig.coordinator()
+        assertEquals(EnforcementResult.Applied, c.apply(plan(FocusMode.SelectedApps, "com.game")))
+        c.armShellTimer(60_000L)
+        assertTrue(c.status.value.active)
+        assertFalse(c.status.value.shellTimer)
+        assertTrue(c.status.value.shellTimerFailed)
+    }
+
+    @Test
+    fun release_stopsTheShellTimer_soAnEarlyEndLeavesNothingBehind() = runBlocking {
+        val rig = shizuku()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.SelectedApps, "com.game"))
+        c.armShellTimer(60_000L)
+        c.release()
+        assertNull(rig.device.timerPackages)
+        assertTrue(rig.device.suspended.isEmpty())
+    }
+
+    @Test
+    fun release_withNothingApplied_doesNotTouchTheShell() = runBlocking {
+        val rig = shizuku()
+        rig.coordinator().release()
+        assertEquals(0, rig.device.timerCancels)
+    }
+
+    @Test
+    fun check_restartsAShellTimerThatDied_withTheTimeThatIsLeft() = runBlocking {
+        val rig = shizuku()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.SelectedApps, "com.game", "com.mail"))
+        c.armShellTimer(90_000L)
+        rig.device.timerPackages = null // killed by the system
+        rig.time.advance(10_000L)
+        assertNull(c.check())
+        assertEquals(2, rig.device.timerStarts)
+        assertEquals(80L, rig.device.timerSeconds)
+        assertTrue(c.status.value.shellTimer)
+    }
+
+    @Test
+    fun check_leavesAHealthyShellTimerAlone() = runBlocking {
+        val rig = shizuku()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.SelectedApps, "com.game"))
+        c.armShellTimer(90_000L)
+        assertNull(c.check())
+        assertEquals(1, rig.device.timerStarts)
+    }
+
     // ---- restart safety -----------------------------------------------------------------
 
     @Test

@@ -249,6 +249,7 @@ class SessionEngine(
                 EnforcementResult.Applied -> {
                     restrictionsApplied = true
                     watchLossesLocked()
+                    armTimerSafely(SessionTiming.remainingMillis(session, now))
                 }
                 is EnforcementResult.Failed -> {
                     endLocked(SessionEvent.Lost(result.reason, now.wallMillis, SessionTiming.elapsedMillis(session, now)))
@@ -331,6 +332,7 @@ class SessionEngine(
         }
         restrictionsApplied = true
         watchLossesLocked()
+        armTimerSafely(durationMillis)
         return StartResult.Started
     }
 
@@ -480,6 +482,16 @@ class SessionEngine(
         EnforcementResult.Failed(EndReason.PermissionLost)
     } catch (_: Exception) {
         EnforcementResult.Failed(EndReason.PolicyFailure)
+    }
+
+    /** Best effort: the session runs without the shell timer too. */
+    private suspend fun armTimerSafely(remainingMillis: Long) {
+        try {
+            enforcer.armShellTimer(remainingMillis)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     /** Best effort. A real enforcer must retry removal on its own (Phase 5), because a failure here cannot be reported further. */

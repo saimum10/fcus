@@ -90,6 +90,13 @@ interface RestrictionEnforcer {
     /** Must be idempotent: the engine calls it again after a restart to re-establish restrictions. */
     suspend fun apply(plan: SessionPlan): EnforcementResult
 
+    /**
+     * Tells the enforcer how long the session still runs. The engine calls it right after a successful [apply]
+     * (at the start, and again after a restart), so the enforcer can arm a timer that lives outside fOCUS.
+     * The default does nothing.
+     */
+    suspend fun armShellTimer(remainingMillis: Long) {}
+
     /** Removes every restriction. Must be safe to call at any time, also when nothing is applied. */
     suspend fun release()
 

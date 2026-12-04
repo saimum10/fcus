@@ -154,6 +154,19 @@ interface DeviceControl {
      */
     fun setUninstallBlocked(blocked: Boolean): Boolean = !blocked
 
+    /**
+     * Starts a timer that lives in the system shell, not in fOCUS: after [remainingSeconds] it un-suspends
+     * [packages] by itself, even if fOCUS or Shizuku was removed or stopped meanwhile. True only when the
+     * timer is confirmed running. The default is for a device that cannot do it (no Shizuku).
+     */
+    fun startUnblockTimer(packages: Set<String>, remainingSeconds: Long): Boolean = false
+
+    /** Stops that timer (needed for an early end). True when no timer is left, also when none was running. */
+    fun cancelUnblockTimer(): Boolean = true
+
+    /** Whether that timer is running right now. */
+    fun unblockTimerRunning(): Boolean = false
+
     /** Emits when something that matters changed: ownership, notification access, Do Not Disturb, installed apps. */
     fun changes(): Flow<Unit>
 }
@@ -173,6 +186,10 @@ data class RestrictionStatus(
     val uninstallBlocked: Boolean = false,
     /** Blocking went through Shizuku and Shizuku has stopped: blocked apps stay blocked, the session keeps running. */
     val shizukuStopped: Boolean = false,
+    /** A timer in the system shell will un-suspend the apps at the end by itself, without fOCUS or Shizuku. False if not confirmed running. */
+    val shellTimer: Boolean = false,
+    /** A shell timer was wanted (Shizuku level) but is not confirmed running: fOCUS itself must still end the blocks. */
+    val shellTimerFailed: Boolean = false,
 )
 
 /** What the UI may ask about the device. Implemented by `session.RestrictionCoordinator`. */

@@ -114,6 +114,30 @@ class FakeDevice(var caps: DeviceCapabilities) : DeviceControl {
         return true
     }
 
+    /** The shell timer: null = none running. Only a Shizuku-level device can have one. */
+    var timerPackages: Set<String>? = null
+    var timerSeconds: Long? = null
+    var timerStarts = 0
+    var timerCancels = 0
+    var refuseTimer = false
+
+    override fun startUnblockTimer(packages: Set<String>, remainingSeconds: Long): Boolean {
+        if (refuseTimer || caps.level != DeploymentLevel.Shizuku) return false
+        timerStarts++
+        timerPackages = packages
+        timerSeconds = remainingSeconds
+        return true
+    }
+
+    override fun cancelUnblockTimer(): Boolean {
+        timerCancels++
+        timerPackages = null
+        timerSeconds = null
+        return true
+    }
+
+    override fun unblockTimerRunning(): Boolean = timerPackages != null
+
     override fun relinquishOwnership(): Boolean {
         if (caps.level != DeploymentLevel.DeviceOwner) return false
         ownershipCleared = true

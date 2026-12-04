@@ -14,3 +14,5 @@ the restriction and the state was stored; one session at a time; no overlap with
 the UI reads. Pure Kotlin over `DeviceControl`, `RestrictionJournal` and `InstalledAppsSource`.
 Write-ahead journal, confirmed (never assumed) suspension, retrying release, loss detection,
 start-up cleanup (`releaseIfNotApplied`).
+
+Shell timer: after a successful `apply` the engine calls `RestrictionEnforcer.armShellTimer(remaining)` (at the start and after a restart); the coordinator arms it only at Shizuku level, restarts it in `check()` if it died or the app list changed, and stops it in `release()` (so an early end through recovery stops it too). Failing to start it never ends the session; `RestrictionStatus.shellTimer` reports it.

@@ -107,6 +107,23 @@ class SessionEngineTest {
     }
 
     @Test
+    fun start_armsTheShellTimerWithTheFullDuration() = runBlocking {
+        val r = rig()
+        val engine = r.engine()
+        engine.start(full(45))
+        assertEquals(listOf(45 * minute), r.enforcer.armedTimers)
+    }
+
+    @Test
+    fun afterARestart_theShellTimerIsArmedAgainWithTheTimeThatIsLeft() = runBlocking {
+        val r = rig()
+        r.store.stored = SessionState.Active(r.runningSince(agoMinutes = 20, durationMinutes = 60))
+        val engine = r.engine()
+        engine.reconcile()
+        assertEquals(listOf(40 * minute), r.enforcer.armedTimers)
+    }
+
+    @Test
     fun start_isRefusedWhenTheModeCannotBeEnforced_andNothingIsApplied() = runBlocking {
         val r = rig()
         r.enforcer.capability = Capability.Unavailable(UnavailableReason.EngineMissing)

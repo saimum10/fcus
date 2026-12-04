@@ -85,6 +85,7 @@ class FakeEnforcer : RestrictionEnforcer {
     var applyThrows: Exception? = null
     val applied = mutableListOf<SessionPlan>()
     var releaseCount = 0
+    val armedTimers = mutableListOf<Long>()
     override val losses: Flow<EndReason> = emptyFlow()
 
     override suspend fun capability(mode: FocusMode): Capability = capability
@@ -93,6 +94,10 @@ class FakeEnforcer : RestrictionEnforcer {
         applyThrows?.let { throw it }
         applied += plan
         return applyResult
+    }
+
+    override suspend fun armShellTimer(remainingMillis: Long) {
+        armedTimers += remainingMillis
     }
 
     override suspend fun release() {

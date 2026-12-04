@@ -79,6 +79,10 @@ fun ActiveSessionScreen(
                     pluralStringResource(R.plurals.apps_restricted_count, status.suspendedCount, status.suspendedCount),
                 )
             }
+            if (status.shellTimer) {
+                InfoRow(stringResource(R.string.active_shell_timer), stringResource(R.string.active_shell_timer_on))
+            }
+            if (status.shellTimerFailed) NoteText(stringResource(R.string.active_shell_timer_failed_note))
             if (status.shizukuStopped) NoteText(stringResource(R.string.active_shizuku_stopped_note))
             if (status.suspendedCount > 0 && !status.uninstallBlocked) {
                 NoteText(stringResource(R.string.active_uninstall_note))
