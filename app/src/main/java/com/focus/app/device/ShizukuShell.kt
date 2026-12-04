@@ -140,26 +140,50 @@ internal class ShizukuShell {
     }
 
     /**
-     * Sets the `no_uninstall_apps` user restriction (and, on Android 11+, `no_control_apps`, which also
-     * stops force stop and clearing fOCUS's data from Settings) with `pm set-user-restriction`.
-     * Blocking counts only if the command succeeded and `dumpsys user` lists the restriction.
-     * Un-blocking counts if the command succeeded or the restriction is not listed (nothing to undo).
+     * Sets the `no_uninstall_apps` (no uninstalling) and `no_control_apps` (no force stop, no clearing data,
+     * no disabling from Settings) user restrictions with `pm set-user-restriction`.
+     * Blocking counts only if BOTH commands succeeded and `dumpsys user` lists BOTH restrictions, so a silent
+     * failure of one of them is never reported as protection.
+     * Un-blocking counts if both commands succeeded or neither restriction is listed (nothing to undo).
      */
     fun setUninstallBlocked(blocked: Boolean): Boolean {
         val value = if (blocked) "1" else "0"
-        val script = "pm set-user-restriction --user 0 no_uninstall_apps $value >/dev/null 2>&1; echo \"exit=\$?\"; " +
-            "pm set-user-restriction --user 0 no_control_apps $value >/dev/null 2>&1; " +
-            "if dumpsys user 2>/dev/null | grep -q no_uninstall_apps; then echo present; else echo absent; fi"
+        val script = "pm set-user-restriction --user 0 no_uninstall_apps $value >/dev/null 2>&1; echo \"uninstall=\$?\"; " +
+            "pm set-user-restriction --user 0 no_control_apps $value >/dev/null 2>&1; echo \"control=\$?\"; " +
+            RESTRICTION_LISTING_SCRIPT
         val lines = try {
             run("uninstall-block", script, emptyList(), BLOCK_TIMEOUT_SECONDS).lines().map { it.trim() }
         } catch (e: Exception) {
             note("uninstall block: ${e.javaClass.simpleName}: ${e.message}")
             throw e
         }
-        val succeeded = "exit=0" in lines
-        val listed = "present" in lines
-        note("uninstall block ${if (blocked) "on" else "off"}: command ok=$succeeded, listed by system=$listed")
-        return if (blocked) succeeded && listed else succeeded || !listed
+        val uninstallOk = "uninstall=0" in lines
+        val controlOk = "control=0" in lines
+        val uninstallListed = "uninstall-listed" in lines
+        val controlListed = "control-listed" in lines
+        note(
+            "protection ${if (blocked) "on" else "off"}: no_uninstall_apps ok=$uninstallOk listed=$uninstallListed; " +
+                "no_control_apps ok=$controlOk listed=$controlListed",
+        )
+        return if (blocked) {
+            uninstallOk && uninstallListed && controlOk && controlListed
+        } else {
+            (uninstallOk && controlOk) || (!uninstallListed && !controlListed)
+        }
+    }
+
+    /** Whether the system lists BOTH protection restrictions right now (read only, nothing is changed). */
+    fun uninstallBlockListed(): Boolean {
+        val lines = try {
+            run("protection-check", RESTRICTION_LISTING_SCRIPT, emptyList(), BLOCK_TIMEOUT_SECONDS).lines().map { it.trim() }
+        } catch (e: Exception) {
+            note("protection check: ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
+        val uninstallListed = "uninstall-listed" in lines
+        val controlListed = "control-listed" in lines
+        note("protection check: no_uninstall_apps listed=$uninstallListed; no_control_apps listed=$controlListed")
+        return uninstallListed && controlListed
     }
 
     /**
@@ -274,6 +298,11 @@ internal class ShizukuShell {
         const val VERIFY_TIMEOUT_SECONDS = 60L
         const val BLOCK_TIMEOUT_SECONDS = 30L
         const val TIMER_TIMEOUT_SECONDS = 20L
+
+        /** Prints `uninstall-listed|absent` and `control-listed|absent` from what `dumpsys user` shows. */
+        const val RESTRICTION_LISTING_SCRIPT = "U=\$(dumpsys user 2>/dev/null); " +
+            "if echo \"\$U\" | grep -q no_uninstall_apps; then echo uninstall-listed; else echo uninstall-absent; fi; " +
+            "if echo \"\$U\" | grep -q no_control_apps; then echo control-listed; else echo control-absent; fi"
 
         /** Where the shell timer keeps its files (end, pkgs, pid, run.sh). The shell user can write here. */
         const val TIMER_DIR = "/data/local/tmp/focus_timer"

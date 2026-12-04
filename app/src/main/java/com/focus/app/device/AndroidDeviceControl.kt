@@ -186,6 +186,19 @@ class AndroidDeviceControl(
         return shizuku.setUninstallBlocked(blocked)
     }
 
+    override fun uninstallBlockHolds(): Boolean? {
+        val manager = dpm
+        if (manager != null && isOwner()) {
+            return try {
+                manager.isUninstallBlocked(admin, app.packageName)
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+        if (shizuku.state() != ShizukuState.Granted) return null
+        return shizuku.uninstallBlockListed()
+    }
+
     // ---- Shell timer (Shizuku only) -----------------------------------------------------
     // A Device Owner needs none of this: its suspensions are held by fOCUS itself and survive a reboot.
 

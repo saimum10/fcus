@@ -122,6 +122,8 @@ class FakeDevice(var caps: DeviceCapabilities) : DeviceControl {
         return true
     }
 
+    override fun uninstallBlockHolds(): Boolean? = if (unreachable) null else uninstallBlocked
+
     /** The shell timer: null = none running. Only a Shizuku-level device can have one. */
     var timerPackages: Set<String>? = null
     var timerSeconds: Long? = null

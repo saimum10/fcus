@@ -542,6 +542,18 @@ class RestrictionCoordinatorTest {
         assertTrue(c.status.value.uninstallBlocked)
     }
 
+    @Test
+    fun protectionThatWasLostWhileRunning_isAssertedAgainByTheNextCheck() = runBlocking {
+        val rig = owner()
+        val c = rig.coordinator()
+        c.apply(plan(FocusMode.FullFocus))
+        assertTrue(c.status.value.uninstallBlocked)
+        rig.device.uninstallBlocked = false // the system dropped it
+        assertNull(c.check())
+        assertTrue(rig.device.uninstallBlocked)
+        assertTrue(c.status.value.uninstallBlocked)
+    }
+
     // ---- restart recovery -----------------------------------------------------------------
 
     /** A session was running (journal says what is held), the phone restarted, and fOCUS has a new process. */

@@ -400,6 +400,15 @@ class RestrictionCoordinator(
         }
         if (caps.canSuspendApps && state.plan.mode != FocusMode.SelectedApps) topUp(state, caps)
 
+        // Protection that was confirmed earlier is read back from the system: if it was lost (a restriction reset by the
+        // system or by the person), it counts as not confirmed again and is asserted again below.
+        if (blockUninstall && caps.canSuspendApps && state.uninstallBlocked) {
+            if (safelyOr<Boolean?>(null) { device.uninstallBlockHolds() } == false) {
+                state.uninstallBlocked = false
+                DebugLog.add("check", "session protection was lost; asserting it again")
+            }
+        }
+
         // Protection that could not be confirmed at the start (or was removed meanwhile) is tried again. The shell
         // commands behind it are slow, so this only runs while it is not confirmed.
         if (blockUninstall && caps.canSuspendApps && !state.uninstallBlocked) {

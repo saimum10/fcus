@@ -157,6 +157,12 @@ interface DeviceControl {
     fun setUninstallBlocked(blocked: Boolean): Boolean = !blocked
 
     /**
+     * Whether the session protection is really still in force, read from the system. Null when that cannot be
+     * read right now (the caller then changes nothing). False means it was lost and must be asserted again.
+     */
+    fun uninstallBlockHolds(): Boolean? = null
+
+    /**
      * Starts a timer that lives in the system shell, not in fOCUS: after [remainingSeconds] it un-suspends
      * [packages] by itself, even if fOCUS or Shizuku was removed or stopped meanwhile. True only when the
      * timer is confirmed running. The default is for a device that cannot do it (no Shizuku).
