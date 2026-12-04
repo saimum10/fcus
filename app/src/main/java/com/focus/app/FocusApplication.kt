@@ -1,7 +1,6 @@
 package com.focus.app
 
 import android.app.Application
-import android.os.Build
 import com.focus.app.data.DataStoreAppSelectionRepository
 import com.focus.app.data.DataStoreAuditLog
 import com.focus.app.data.DataStoreOnboardingRepository
@@ -16,7 +15,6 @@ import com.focus.app.device.AndroidDeviceControl
 import com.focus.app.device.PackageAppIconSource
 import com.focus.app.device.PackageInstalledAppsSource
 import com.focus.app.device.WorkManagerWakeScheduler
-import com.focus.app.domain.DiagnosticLog
 import com.focus.app.domain.MutableLockTaskSignal
 import com.focus.app.domain.RecoveryController
 import com.focus.app.domain.SessionController
@@ -27,7 +25,6 @@ import com.focus.app.recovery.RecoveryService
 import com.focus.app.session.RestrictionCoordinator
 import com.focus.app.session.SessionEngine
 import com.focus.app.ui.FocusDependencies
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,17 +95,6 @@ class FocusApplication : Application(), SessionControllerHolder {
 
     override fun onCreate() {
         super.onCreate()
-        // First, so everything after it can be logged. The file stays on this device (see Settings, Diagnostic log).
-        DiagnosticLog.attach(File(filesDir, "diagnostic-log.txt"))
-        val version = try {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        } catch (_: Exception) {
-            null
-        }
-        DiagnosticLog.log(
-            "app",
-            "process start: v${version ?: "?"}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-        )
         // Restore a stored session (process death, restart) as soon as the process exists.
         applicationScope.launch {
             // An uncaught error here would end the process on every launch (a crash loop, on an
@@ -124,8 +110,7 @@ class FocusApplication : Application(), SessionControllerHolder {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                DiagnosticLog.log("app", "start-up restore failed: ${e.javaClass.simpleName}: ${e.message}")
+            } catch (_: Exception) {
             }
         }
         // A session can end while Shizuku is stopped, which leaves apps blocked and the journal open.
