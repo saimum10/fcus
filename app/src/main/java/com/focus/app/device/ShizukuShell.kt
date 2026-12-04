@@ -235,12 +235,16 @@ internal class ShizukuShell {
                 note("$label: read failed after ${elapsedMillis()} ms: ${e.cause?.message}")
                 throw IOException("command failed: ${e.cause?.message}", e.cause)
             }
-            process.waitFor(5, TimeUnit.SECONDS)
+            awaitProcessExit(process, 5_000L)
             note("$label: finished in ${elapsedMillis()} ms, ${text.length} chars of output")
             return text
         } finally {
             reader.cancel(true)
-            process.destroy()
+            try {
+                process.destroy()
+            } catch (_: Exception) {
+                // Best effort: the command has already ended or Shizuku is gone; nothing more to clean up.
+            }
         }
     }
 
@@ -348,5 +352,36 @@ internal class ShizukuShell {
         """
         val executor = Executors.newCachedThreadPool { r -> Thread(r, "shizuku-shell").apply { isDaemon = true } }
         val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+    }
+}
+
+/**
+ * Waits up to [timeoutMillis] for [process] to exit; true if it did. Never throws.
+ *
+ * Why not `Process.waitFor(timeout, unit)`: its default implementation polls `exitValue()` and only
+ * expects `IllegalThreadStateException`. Shizuku's remote process reports "not exited yet" across Binder as
+ * a plain `IllegalArgumentException` ("process hasn't exited"), which escaped from `waitFor` and made a
+ * command that had in fact finished (and whose output was already read) count as failed: suspensions were
+ * reported as refused, releases as unconfirmed. The exit code is never needed, so any such answer just
+ * means "not yet", and any other error means "cannot wait", which is also fine.
+ */
+internal fun awaitProcessExit(process: Process, timeoutMillis: Long, pollMillis: Long = 50L): Boolean {
+    val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+    while (true) {
+        try {
+            process.exitValue()
+            return true
+        } catch (_: IllegalArgumentException) {
+            // Not exited yet (IllegalThreadStateException is a subclass of this one).
+        } catch (_: Exception) {
+            return false
+        }
+        if (System.nanoTime() >= deadline) return false
+        try {
+            Thread.sleep(pollMillis)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
     }
 }
