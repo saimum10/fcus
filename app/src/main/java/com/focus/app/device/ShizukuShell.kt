@@ -181,8 +181,9 @@ internal class ShizukuShell {
      */
     fun setUninstallBlocked(blocked: Boolean): Boolean {
         val value = if (blocked) "1" else "0"
-        val script = "pm set-user-restriction --user 0 no_uninstall_apps $value >/dev/null 2>&1; echo \"exit=\$?\"; " +
-            "pm set-user-restriction --user 0 no_control_apps $value >/dev/null 2>&1; " +
+        // The system's own messages are kept (they end up in the diagnostic log) so a refusal can be explained.
+        val script = "o=\$(pm set-user-restriction --user 0 no_uninstall_apps $value 2>&1); echo \"exit=\$?\"; echo \"msg: \$o\"; " +
+            "o=\$(pm set-user-restriction --user 0 no_control_apps $value 2>&1); echo \"msg2: \$o\"; " +
             "if dumpsys user 2>/dev/null | grep -q no_uninstall_apps; then echo present; else echo absent; fi"
         val lines = try {
             run(script, emptyList(), BLOCK_TIMEOUT_SECONDS).lines().map { it.trim() }
@@ -262,11 +263,21 @@ internal class ShizukuShell {
             } catch (e: ExecutionException) {
                 throw IOException("command failed: ${e.cause?.message}", e.cause)
             }
-            process.waitFor(5, TimeUnit.SECONDS)
+            // The output is complete here, so the exit is only a courtesy. While the process is still ending,
+            // Shizuku's remote process throws IllegalArgumentException("process hasn't exited") from exitValue()
+            // (the binder turns IllegalThreadStateException into it), and Process.waitFor(timeout) only expects
+            // the original type. That used to throw away a command that had finished and printed its result.
+            try {
+                process.waitFor(5, TimeUnit.SECONDS)
+            } catch (_: RuntimeException) {
+            }
             return text
         } finally {
             reader.cancel(true)
-            process.destroy()
+            try {
+                process.destroy()
+            } catch (_: RuntimeException) {
+            }
         }
     }
 

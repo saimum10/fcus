@@ -108,7 +108,7 @@
     <string name="active_notifications">Notifications</string>
     <string name="active_notifications_silenced">Silenced except calls</string>
     <string name="active_shizuku_stopped_note">Shizuku has stopped. Blocked apps stay blocked and this session keeps running. Start Shizuku again so fOCUS can check the blocks and end the session cleanly.</string>
-    <string name="active_uninstall_note">fOCUS could not block uninstalling itself on this device, so it can still be removed during this session.</string>
+    <string name="active_uninstall_note">Uninstall protection is off, so fOCUS can still be removed during this session.</string>
     <string name="active_lock_task_note">Lock Task is on while fOCUS is open. Home, phone and emergency apps stay reachable.</string>
     <string name="active_limited_note">Limited: apps can still be opened on this device.</string>
     <string name="mode_enforcement_note">How strictly a mode is enforced depends on your device. Each mode is marked with what your device supports, and anything it cannot enforce is marked unsupported.</string>

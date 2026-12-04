@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.focus.app.domain.DeploymentLevel
 import com.focus.app.domain.DeviceCapabilities
 import com.focus.app.domain.DeviceControl
+import com.focus.app.domain.DiagnosticLog
 import com.focus.app.domain.InterruptionSnapshot
 import com.focus.app.domain.MutableLockTaskSignal
 import com.focus.app.domain.ShizukuState
@@ -49,6 +50,7 @@ class AndroidDeviceControl(
 
     private companion object {
         const val FORCE_STOP_ENABLED = false
+        const val UNINSTALL_BLOCK_ENABLED = false
     }
 
     private fun isOwner(): Boolean = dpm?.isDeviceOwnerApp(app.packageName) == true
@@ -124,6 +126,13 @@ class AndroidDeviceControl(
     // ---- Blocking uninstall (so fOCUS cannot simply be removed during a session) --------
 
     override fun setUninstallBlocked(blocked: Boolean): Boolean {
+        // Switched off for now, for every app: the user restrictions behind it (no_uninstall_apps, no_control_apps)
+        // apply to the whole phone, not only to fOCUS. Removing a block (blocked = false) still works, so a
+        // restriction left behind by an earlier version is cleaned up.
+        if (blocked && !UNINSTALL_BLOCK_ENABLED) {
+            DiagnosticLog.log("device", "uninstall protection is switched off: nothing was blocked")
+            return false
+        }
         val manager = dpm
         if (manager != null && isOwner()) {
             return try {
