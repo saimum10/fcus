@@ -47,6 +47,10 @@ class AndroidDeviceControl(
 
     private val shizuku = ShizukuShell()
 
+    private companion object {
+        const val FORCE_STOP_ENABLED = false
+    }
+
     private fun isOwner(): Boolean = dpm?.isDeviceOwnerApp(app.packageName) == true
 
     override fun current(): DeviceCapabilities {
@@ -93,7 +97,8 @@ class AndroidDeviceControl(
     }
 
     override fun forceStop(packages: Set<String>) {
-        if (packages.isEmpty()) return
+        // Switched off for now: apps are only suspended, never killed. Set FORCE_STOP_ENABLED to true to bring it back.
+        if (!FORCE_STOP_ENABLED || packages.isEmpty()) return
         // Only Shizuku can do this. On a Device Owner, setPackagesSuspended already stops the app.
         if (!isOwner() && shizuku.state() == ShizukuState.Granted) shizuku.forceStop(packages)
     }
